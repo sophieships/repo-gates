@@ -91,7 +91,8 @@ costs more context than the change needs. A changed file over the cap fails when
 - it has an allowance (a file judged to be one unit) and is over it; an allowance
   counts at most `allowance_max` bytes whatever the config says;
 - it has a ceiling (it was over the cap when ceilings began) and is over it;
-- it has neither and is new, crossed the cap in this change, or grew.
+- it has neither and is new, crossed the cap in this change, or grew. A renamed file
+  is compared with its size under its old name.
 
 A file already over the cap without a limit may shrink or stay the same, so the cap
 ratchets a repo down without a flag day. Paths marked `binary`, `-diff`,

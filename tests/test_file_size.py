@@ -43,6 +43,27 @@ class FileSize(RepoCase):
         self.assertEqual(result.code, 1)
         self.assertIn("app/legacy.py: 25,001 bytes, 1 lines (was 25,000 bytes)", result.out)
 
+    def test_a_renamed_file_is_held_to_the_size_it_had_under_its_old_name(self):
+        with self.on_main():
+            self.write("app/big.py", "x" * 34_889 + "\n" + "kept line\n" * 10)
+            self.write("app/legacy.py", "y" * 24_999 + "\n" + "kept line\n" * 10)
+            self.write(".repo-gates.toml", '[file_size.ceilings]\n"web/legacy.py" = 26000\n')
+        self.remove("app/big.py")
+        self.remove("app/legacy.py")
+        self.write("web/moved_big.py", "x" * 34_889 + "\n" + "kept line\n" * 10 + "z" * 2_999 + "\n")
+        self.write("web/legacy.py", "y" * 24_999 + "\n" + "kept line\n" * 10 + "w" * 899 + "\n")
+        self.commit()
+
+        for args in (("--range", "main", "HEAD"), ("--staged",)):
+            with self.subTest(args=args):
+                if args == ("--staged",):
+                    git(self.repo, "reset", "-q", "--soft", "main")
+                result = self.cap(*args)
+
+                self.assertEqual(result.code, 1)
+                self.assertIn("web/moved_big.py: 37,990 bytes, 12 lines (was 34,990 bytes)", result.out)
+                self.assertNotIn("web/legacy.py", result.out)
+
     def test_an_over_cap_file_grows_up_to_its_ceiling_and_no_further(self):
         with self.on_main():
             self.write_bytes("app/legacy.py", 25_000)

@@ -8,6 +8,8 @@ A file at or under the cap passes. A file over it:
   the ceiling;
 - else fails when it is new, crossed the cap in this change, or grew.
 
+A renamed file is compared with its size under its old name.
+
 Limits come from the change's own .repo-gates.toml; `repo-gates guard` refuses a pull
 request that loosens them. Paths marked binary, -diff, linguist-generated,
 linguist-vendored or -size-cap are skipped.
@@ -47,13 +49,24 @@ at most {{allowance_max:,}} bytes. Say in the pull request why it is one unit. C
 the pull request until Sophie applies the ratchet-loosen label. Never raise a ceiling."""
 
 
-def changed_paths(before: str, after: str | None) -> list[str]:
-    args = ["diff", "--no-ext-diff", "--no-relative", "--name-only", "-z", "--diff-filter=AM", before]
+def changed_paths(before: str, after: str | None) -> list[tuple[str, str]]:
+    """Return (path, path before the change) for each added, modified or renamed file."""
+    args = ["diff", "--no-ext-diff", "--no-relative", "--name-status", "-z", "-M", "--diff-filter=AMR", before]
     if after is None:
         args.insert(1, "--cached")
     else:
         args.append(after)
-    return [p for p in gitio.git("-c", "core.quotePath=false", *args).decode(errors="surrogateescape").split("\0") if p]
+    fields = gitio.git("-c", "core.quotePath=false", *args).decode(errors="surrogateescape").split("\0")
+    paths = []
+    i = 0
+    while i < len(fields) - 1:
+        if fields[i].startswith("R"):
+            paths.append((fields[i + 2], fields[i + 1]))
+            i += 3
+        else:
+            paths.append((fields[i + 1], fields[i + 1]))
+            i += 2
+    return paths
 
 
 def is_skipped(attrs: dict[str, str]) -> bool:
@@ -62,12 +75,12 @@ def is_skipped(attrs: dict[str, str]) -> bool:
 
 def failures(before: str, after: str | None, config: Config) -> list[tuple[str, int, str]]:
     """Return (path, size, reason) for each file over its limit; after None is the index."""
-    paths = changed_paths(before, after)
-    attrs = gitio.attributes(paths, after)
+    changed = changed_paths(before, after)
+    attrs = gitio.attributes([path for path, _ in changed], after)
     allowed = {p: (n, "ceiling") for p, n in config.ceilings.items()}
     allowed.update({p: (min(n, config.allowance_max), "allowance") for p, n in config.allowances.items()})
     found = []
-    for path in paths:
+    for path, source in changed:
         if is_skipped(attrs.get(path, {})):
             continue
         size = gitio.blob_size(after, path)
@@ -78,7 +91,7 @@ def failures(before: str, after: str | None, config: Config) -> list[tuple[str, 
             if size > limit:
                 found.append((path, size, f"{kind} {limit:,} bytes"))
             continue
-        old = gitio.blob_size(before, path)
+        old = gitio.blob_size(before, source)
         if old is None:
             found.append((path, size, "new file"))
         elif old <= config.cap or size > old:

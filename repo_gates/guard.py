@@ -15,7 +15,8 @@ Compares head with merge-base(base, head). Loosening is any of:
   pin is new rule code, and CI cannot check that the SHA is on repo-gates main;
 - fewer repo-gates steps in .github/workflows than before, or any other edit inside a
   repo-gates step (an added `if:` or `continue-on-error:`, for example). A step runs
-  from its `- ` line to the next line at the same indentation or less.
+  from its `- ` line to the next line at the same indentation or less; blank and
+  comment-only lines never end it.
 
 A pin that is not a full commit SHA, or that differs from `version`, fails whatever the
 labels say.
@@ -146,10 +147,16 @@ def path_class_changes(merge_base: str, head: str) -> list[str]:
     return found
 
 
+def _is_content(line: str) -> bool:
+    """False for a blank or comment-only line, which YAML ignores whatever its indentation."""
+    return bool(line.strip()) and not line.lstrip().startswith("#")
+
+
 def _step_blocks(source: str) -> list[str]:
     """Return the text of each workflow step that uses the repo-gates action, pin masked.
 
-    A step runs from its `- ` line to the next line at the same indentation or less.
+    A step runs from its `- ` line to the next line at the same indentation or less;
+    blank and comment-only lines never end it, and trailing ones are not part of it.
     """
     lines = source.splitlines()
     blocks = []
@@ -166,9 +173,11 @@ def _step_blocks(source: str) -> list[str]:
         end = start + 1
         while end < len(lines):
             text = lines[end]
-            if text.strip() and len(text) - len(text.lstrip()) <= dash:
+            if _is_content(text) and len(text) - len(text.lstrip()) <= dash:
                 break
             end += 1
+        while not _is_content(lines[end - 1]):
+            end -= 1
         block = "\n".join(l.rstrip() for l in lines[start:end]).rstrip()
         blocks.append(re.sub(r"(sophieships/repo-gates@)[^\s\"'#]+", r"\1<pin>", block))
     return blocks

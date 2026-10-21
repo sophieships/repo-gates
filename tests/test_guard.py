@@ -127,6 +127,17 @@ class Guard(RepoCase):
                 self.assertEqual(result.code, 1)
                 self.assertIn("sophieships/repo-gates step changed in .github/workflows/ci.yml", result.out)
 
+    def test_an_outdented_comment_does_not_end_the_step(self):
+        self.adopted()
+        self.write(".github/workflows/ci.yml", workflow(PIN_A) + "\n  # outdented note\n"
+                                                                 "        continue-on-error: true\n")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("sophieships/repo-gates step changed in .github/workflows/ci.yml", result.out)
+
     def test_an_edit_outside_the_step_passes(self):
         self.adopted()
         self.write(".github/workflows/ci.yml", workflow(PIN_A) + "      - run: make test\n")

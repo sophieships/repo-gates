@@ -126,7 +126,7 @@ unless the pull request has the `ratchet-loosen` label, when the change:
 - has fewer repo-gates steps in `.github/workflows/*.yml` than before, or changes
   anything else inside a repo-gates step, such as an added `if:` or
   `continue-on-error:`. A step runs from its `- ` line to the next line at the same
-  indentation or less.
+  indentation or less; blank and comment-only lines never end it.
 
 A pin that is not a full commit SHA, or that differs from `version`, fails whatever
 the labels say.

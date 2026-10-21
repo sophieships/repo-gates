@@ -91,14 +91,14 @@ def estimate(body: str) -> int | None:
     return int(match.group(1).replace(",", "")) if match else None
 
 
-def approval(new: int, pr: github.PullRequest | None, issues: list[github.Issue]) -> tuple[bool, list[str]]:
+def approval(new: int, pr: github.PullRequest | None) -> tuple[bool, list[str]]:
     """Decide whether a change of `new` lines over the block is approved; explain why."""
-    notes = []
-    if pr is not None:
-        if APPROVAL_LABEL in pr.labels:
-            return True, [f"Approved by the `{APPROVAL_LABEL}` label on pull request #{pr.number}."]
-        notes.append(f"Pull request #{pr.number} has no `{APPROVAL_LABEL}` label.")
-    for issue in issues:
+    if pr is None:
+        return False, ["No pull request to check: open the draft pull request, or pass --pr N."]
+    if APPROVAL_LABEL in pr.labels:
+        return True, [f"Approved by the `{APPROVAL_LABEL}` label on pull request #{pr.number}."]
+    notes = [f"Pull request #{pr.number} has no `{APPROVAL_LABEL}` label."]
+    for issue in pr.closing_issues:
         if APPROVAL_LABEL not in issue.labels:
             notes.append(f"Issue #{issue.number} has no `{APPROVAL_LABEL}` label.")
             continue
@@ -115,18 +115,14 @@ def approval(new: int, pr: github.PullRequest | None, issues: list[github.Issue]
                 f"Issue #{issue.number} has `{APPROVAL_LABEL}` with size estimate {n:,}, which "
                 f"covers up to {2 * n:,} new lines; this change has {new:,}."
             )
-    if pr is None and not issues:
-        notes.append("No pull request to check: open the draft pull request, or pass --pr N.")
     return False, notes
 
 
-def approvers(pr_number: int | None) -> tuple[github.PullRequest | None, list[github.Issue]]:
-    """Read the pull request and the issues whose labels may approve the size."""
+def find_pr(pr_number: int | None) -> github.PullRequest | None:
+    """Read the pull request whose labels and closing issues may approve the size."""
     if pr_number is None:
         pr_number = github.current_branch_pr()
-    pr = github.pull_request(pr_number) if pr_number is not None else None
-    issues = list(pr.closing_issues) if pr else []
-    return pr, issues
+    return github.pull_request(pr_number) if pr_number is not None else None
 
 
 def run(base: str, head: str, config: Config, pr_number: int | None) -> int:
@@ -140,7 +136,7 @@ def run(base: str, head: str, config: Config, pr_number: int | None) -> int:
         return 0
 
     try:
-        approved, notes = approval(result.new, *approvers(pr_number))
+        approved, notes = approval(result.new, find_pr(pr_number))
     except gitio.GateError as exc:
         # In a notice-only week a missing token scope must not block; report it and pass.
         if not config.notice_only:

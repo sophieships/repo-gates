@@ -1,0 +1,38 @@
+name: repo-gates
+description: Run the config guard, the file-size cap and the PR-size gate on a pull request.
+inputs:
+  token:
+    description: Token gh uses to read labels and closing issues. The job needs contents, pull-requests and issues read.
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - name: Guard, file-size cap and PR-size gate
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        PYTHONPATH: ${{ github.action_path }}
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        if [ -z "$PR_NUMBER" ]; then
+          echo "::notice::repo-gates checks pull requests; nothing to check on a $EVENT_NAME event."
+          exit 0
+        fi
+        if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+          echo "::error::repo-gates needs python3 3.11 or newer; this runner has $(python3 --version 2>&1)."
+          exit 2
+        fi
+        status=0
+        echo "== repo-gates guard"
+        python3 -m repo_gates guard --base "$BASE_SHA" --head "$HEAD_SHA" --pr "$PR_NUMBER" || status=$?
+        echo
+        echo "== repo-gates file-size"
+        python3 -m repo_gates file-size --range "$BASE_SHA" "$HEAD_SHA" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
+        echo
+        echo "== repo-gates size"
+        python3 -m repo_gates size --base "$BASE_SHA" --head "$HEAD_SHA" --pr "$PR_NUMBER" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
+        exit "$status"

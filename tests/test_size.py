@@ -4,6 +4,7 @@ import os
 import unittest
 from unittest import mock
 
+from repo_gates import gitio
 from tests.helpers import FakeGitHub, RepoCase, code_lines, git
 
 DEFAULTS = "(checkpoint 600, block 1,200)"
@@ -113,6 +114,15 @@ class Counting(RepoCase):
 
         self.assertEqual(self.size_line(self.size()),
                          f"new 1 · moved 0 · deleted 0 · tests 0 · docs 0 · generated 9 {DEFAULTS}")
+
+    @unittest.skipIf(gitio.git_version() < (2, 41), "git --attr-source needs git 2.41")
+    def test_an_uncommitted_gitattributes_does_not_hide_lines(self):
+        self.write("app/feature.py", code_lines(3, "feature"))
+        self.commit()
+        self.write(".gitattributes", "* -diff\n")
+
+        self.assertEqual(self.size_line(self.size("--head", "HEAD")),
+                         f"new 3 · moved 0 · deleted 0 · tests 0 · docs 0 · generated 0 {DEFAULTS}")
 
     def test_user_git_config_does_not_change_the_count(self):
         with self.on_main():

@@ -30,6 +30,12 @@ def git(*args: str, env: dict[str, str] | None = None, input: bytes | None = Non
     return proc.stdout
 
 
+def git_version() -> tuple[int, int]:
+    """Return git's (major, minor) version, from `git version 2.43.0` or `git version 2.50.1 (Apple Git-155)`."""
+    major, minor = text("version").split()[2].split(".")[:2]
+    return int(major), int(minor)
+
+
 def text(*args: str) -> str:
     return git(*args).decode(errors="replace")
 

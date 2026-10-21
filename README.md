@@ -35,7 +35,8 @@ another, also when its indentation changed. A file split therefore costs only th
 it adds, a feature counts in full, and code copied without removing the original counts
 as new, which is the duplication the gate exists to stop. The diff runs without the
 global and system git config and with every colour and diff setting fixed, so a user's
-git config cannot change the count.
+git config cannot change the count. On git 2.41 or newer it reads `.gitattributes` from
+`head`, so an uncommitted `* -diff` cannot hide lines from a local run.
 
 It always prints one size line and the production files with the most new lines:
 

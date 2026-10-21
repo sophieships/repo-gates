@@ -5,7 +5,9 @@ characters that is removed in one place and added in another gets the "moved" co
 and --color-moved-ws=allow-indentation-change still matches it when its indentation
 changed. The diff runs without the global and system git config, and every colour and
 setting that could change the output is fixed on the command line over the repository's
-own config, so a user's git config cannot change the count. (git before 2.40 turns off
+own config, so a user's git config cannot change the count. It reads .gitattributes
+from the `after` commit (git 2.41 or newer) and ignores core.attributesFile, so an
+uncommitted `* -diff` cannot hide lines. (git before 2.40 turns off
 moved-line detection whenever diff.external is set, even with --no-ext-diff; skipping
 the global config covers the usual place it is set.)
 """
@@ -43,6 +45,7 @@ CONFIG = {
     "diff.indentHeuristic": "true",
     "diff.suppressBlankEmpty": "false",
     "safe.directory": "*",
+    "core.attributesFile": os.devnull,
 }
 # Without the global config, actions/checkout's safe.directory entry is gone too; the
 # command-line scope restores it for this read-only call.
@@ -76,7 +79,10 @@ def count(before: str, after: str) -> list[FileCount]:
     """Count lines per file between two commits. The path is the file's path after the
     change, or before it for a deleted file."""
     config = [arg for key, value in CONFIG.items() for arg in ("-c", f"{key}={value}")]
-    out = gitio.git(*config, *ARGS, before, after, env=ISOLATED).decode(errors="surrogateescape")
+    # Read .gitattributes from `after`, as classification does, not from the working
+    # tree. git before 2.41 has no --attr-source and reads the working tree.
+    attr_source = [f"--attr-source={after}"] if gitio.git_version() >= (2, 41) else []
+    out = gitio.git(*config, *attr_source, *ARGS, before, after, env=ISOLATED).decode(errors="surrogateescape")
     return parse(out)
 
 

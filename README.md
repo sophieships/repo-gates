@@ -1,3 +1,173 @@
 # repo-gates
 
-Size gates shared by sophieships repos. The design is in /Users/sophie/agents/fleet/2026-10-21-pr-size-limit/plan.md.
+Size gates shared by sophieships repos: one implementation of the PR-size gate, the
+file-size cap and a guard over their config. Each repo calls it from CI through the
+composite action in this repository and from its local hooks through `uvx`. The design
+is in `/Users/sophie/agents/fleet/2026-10-21-pr-size-limit/plan.md`; how a repo adopts
+it is in [docs/adopting.md](docs/adopting.md).
+
+Python 3.11 or newer, standard library only. Exit status for every command: 0 the gate
+passed, 1 the gate failed, 2 a usage or environment error (bad config, missing commit,
+gh not authenticated).
+
+## `repo-gates size`: how much new code a change adds
+
+```
+repo-gates size --base REF [--head REF] [--pr N] [--issue N]
+```
+
+A reviewer can hold only so much new code in mind, and a change that is large is
+usually several changes that could land separately. The gate counts the lines between
+`merge-base(base, head)` and `head` and puts every changed line in one class:
+
+| Class | What it is | Limited? |
+|---|---|---|
+| new | added lines in production files that git does not detect as moved | yes |
+| moved | added production lines that git detects as moved from elsewhere in the change | no |
+| deleted | removed lines that are not part of a move, outside generated files | no |
+| tests | added lines in test files | no |
+| docs | added lines in doc and fixture files (one bucket) | no |
+| generated | added lines in generated, vendored or binary files | no |
+
+Moves are found with `git diff --color-moved=blocks --color-moved-ws=allow-indentation-change`:
+a block of at least 20 alphanumeric characters removed in one place and added in
+another, also when its indentation changed. A file split therefore costs only the lines
+it adds, a feature counts in full, and code copied without removing the original counts
+as new, which is the duplication the gate exists to stop. The diff runs without the
+global and system git config and with every colour and diff setting fixed, so a user's
+git config cannot change the count.
+
+It always prints one size line and the production files with the most new lines:
+
+```
+new 412 · moved 1,830 · deleted 960 · tests 650 · docs 40 · generated 3,100 (checkpoint 600, block 1,200)
+```
+
+- Up to the checkpoint (600 by default): nothing else.
+- Over the checkpoint: it asks whether part of the change stands on its own and should
+  land first, and passes.
+- Over the block (1,200 by default): it fails unless Sophie approved the size, and
+  lists the moves that make a change smaller by making it better, the moves that are
+  forbidden, and the instruction not to shrink to fit.
+
+Approval is the `size-ok` label, read fresh from the API with `gh` (a re-run's event
+payload keeps the labels of the first run):
+
+- on the pull request (`--pr N`); or
+- on an issue the pull request closes (GraphQL `closingIssuesReferences`), or the issue
+  given with `--issue N` before a pull request exists, when its body has a line
+  `Size estimate: N` (case-insensitive; `~`, commas and Markdown emphasis are
+  accepted). It covers changes of up to 2N new lines.
+
+Without `--pr` or `--issue`, a run over the block looks up the open pull request of the
+checked-out branch with `gh pr view`.
+
+### Path classes
+
+Classes come from `.gitattributes` as committed at `head`, then from built-in defaults:
+
+1. **generated**: `binary`, `-diff`, `linguist-generated`, `linguist-vendored`.
+2. **`size-class=test|docs|fixture|production`**: a custom attribute. `production`
+   puts a path the defaults would exempt back in the count.
+3. **Defaults**: lockfiles (`uv.lock`, `package-lock.json`, `bun.lock`, `yarn.lock`,
+   `pnpm-lock.yaml`, `Cargo.lock`, `go.sum` and the like) are generated; `fixtures/` and
+   `testdata/` are fixtures; `tests/`, `test/`, `__tests__/`, `__snapshots__/`, `e2e/`,
+   `*.test.*`, `*.spec.*`, `*_test.*`, `test_*.py`, `conftest.py` and `*.snap` are tests;
+   `docs/`, `*.md`, `*.mdx` and `*.rst` are docs.
+4. Everything else is production, including `.gitattributes` and `.repo-gates.toml`.
+
+`-size-cap` affects only the file-size cap: a file outside the cap still counts here.
+
+## `repo-gates file-size`: how large one file may grow
+
+```
+repo-gates file-size --staged             # pre-commit hook: the index against HEAD
+repo-gates file-size --range BASE HEAD    # CI: merge-base(BASE, HEAD) against HEAD
+```
+
+An agent reads a file whole, and a file past about 20,000 bytes (about 540 lines)
+costs more context than the change needs. A changed file over the cap fails when:
+
+- it has an allowance (a file judged to be one unit) and is over it; an allowance
+  counts at most `allowance_max` bytes whatever the config says;
+- it has a ceiling (it was over the cap when ceilings began) and is over it;
+- it has neither and is new, crossed the cap in this change, or grew.
+
+A file already over the cap without a limit may shrink or stay the same, so the cap
+ratchets a repo down without a flag day. Paths marked `binary`, `-diff`,
+`linguist-generated`, `linguist-vendored` or `-size-cap` are skipped. The limits come
+from the change's own `.repo-gates.toml` (the index for `--staged`). The failure
+message explains how to find a seam and split, and says not to shrink to fit.
+
+## `repo-gates guard`: the gates cannot be loosened quietly
+
+```
+repo-gates guard --base REF [--head REF] [--pr N]
+```
+
+The gates read their limits from the change being checked, so a change could raise
+its own limit. The guard compares `head` with `merge-base(base, head)` and fails,
+unless the pull request has the `ratchet-loosen` label, when the change:
+
+- raises `checkpoint`, `block`, `cap` or `allowance_max`, or turns on `notice_only`;
+- adds or raises an allowance or a ceiling;
+- adds a `.gitattributes` rule (in any directory) that sets `size-class`, `binary`,
+  `-diff`, `linguist-generated`, `linguist-vendored` or `-size-cap`, directly or through
+  an `[attr]` macro;
+- changes `version` in `.repo-gates.toml` or the workflow's
+  `sophieships/repo-gates@<sha>` pin. A new pin is new rule code, and CI cannot check
+  that the SHA is on repo-gates main, because the workflow token cannot read this
+  private repository;
+- has fewer repo-gates steps in `.github/workflows/*.yml` than before, or changes
+  anything else inside a repo-gates step, such as an added `if:` or
+  `continue-on-error:`. A step runs from its `- ` line to the next line at the same
+  indentation or less.
+
+A pin that is not a full commit SHA, or that differs from `version`, fails whatever
+the labels say.
+
+A pull request runs its own version of the workflow, so it can change how the gates
+run in ways a text check cannot see (a job-level condition, for example). The guard
+catches the honest edits; review catches the rest.
+
+Only Sophie applies `size-ok` and `ratchet-loosen`.
+
+## Config: `.repo-gates.toml`
+
+```toml
+version = "<40-character repo-gates commit SHA, the same one the workflow pins>"
+
+[size]
+checkpoint = 600
+block = 1200
+notice_only = false   # true: report a block without failing, for a repo's first week
+
+[file_size]
+cap = 20000
+allowance_max = 37000
+
+[file_size.allowances]
+"backend/app/models/core.py" = 30000
+
+[file_size.ceilings]
+"frontend/src/legacy/board.tsx" = 29000
+```
+
+A missing file or key takes the default shown. An unknown key is an error.
+
+## CI: the composite action
+
+`action.yml` runs all three commands in one step (guard, then file-size, then size),
+prints each result, and fails if any failed. It runs `python3 -P -m repo_gates` from the
+action's own checkout (`-P` keeps a `repo_gates` package in the pull request off the
+import path), reads the pull request's base and head SHAs and number from the
+event, and does nothing on other events. It works on GitHub-hosted `ubuntu-latest` and
+on the self-hosted runners; both have python3 3.11 or newer and gh. The caller checks
+out with `fetch-depth: 0` and grants `contents: read`, `pull-requests: read` and
+`issues: read`. See [docs/adopting.md](docs/adopting.md).
+
+## Development
+
+```
+make test    # unittest, building throwaway git repositories
+```

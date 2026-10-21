@@ -12,6 +12,8 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.token }}
         GH_REPO: ${{ github.repository }}
+        # -P keeps the working directory (the pull request's checkout) off sys.path, so a
+        # repo_gates package in the pull request cannot replace this one.
         PYTHONPATH: ${{ github.action_path }}
         EVENT_NAME: ${{ github.event_name }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -28,11 +30,11 @@ runs:
         fi
         status=0
         echo "== repo-gates guard"
-        python3 -m repo_gates guard --base "$BASE_SHA" --head "$HEAD_SHA" --pr "$PR_NUMBER" || status=$?
+        python3 -P -m repo_gates guard --base "$BASE_SHA" --head "$HEAD_SHA" --pr "$PR_NUMBER" || status=$?
         echo
         echo "== repo-gates file-size"
-        python3 -m repo_gates file-size --range "$BASE_SHA" "$HEAD_SHA" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
+        python3 -P -m repo_gates file-size --range "$BASE_SHA" "$HEAD_SHA" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
         echo
         echo "== repo-gates size"
-        python3 -m repo_gates size --base "$BASE_SHA" --head "$HEAD_SHA" --pr "$PR_NUMBER" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
+        python3 -P -m repo_gates size --base "$BASE_SHA" --head "$HEAD_SHA" --pr "$PR_NUMBER" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
         exit "$status"

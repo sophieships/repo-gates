@@ -79,24 +79,61 @@ class Guard(RepoCase):
                      "ceiling added: app/new.py = 24,000", "allowance added: app/c.py = 30,000"):
             self.assertIn(line, result.out)
 
-    def test_a_mismatched_pin_is_refused(self):
+    def test_a_mismatched_pin_is_refused_even_with_the_label(self):
         self.adopted()
         self.write(".github/workflows/ci.yml", workflow(PIN_B))
         self.commit()
 
-        result = self.guard()
+        result = self.guard(["ratchet-loosen"])
 
         self.assertEqual(result.code, 1)
         self.assertIn(f".github/workflows/ci.yml pins sophieships/repo-gates@{PIN_B} but "
                       f".repo-gates.toml has version = '{PIN_A}'", result.out)
 
-    def test_moving_the_pin_in_both_places_passes(self):
+    def test_moving_the_pin_in_both_places_needs_ratchet_loosen(self):
         self.adopted()
         self.write(".github/workflows/ci.yml", workflow(PIN_B))
         self.write(".repo-gates.toml", f'version = "{PIN_B}"\n')
         self.commit()
 
+        refused = self.guard()
+        self.assertEqual(refused.code, 1)
+        self.assertIn(f"repo-gates version changed: {PIN_A} -> {PIN_B}", refused.out)
+        self.assertIn(f"workflow pin changed: {PIN_A} -> {PIN_B}", refused.out)
+
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_an_edit_inside_the_step_is_refused(self):
+        for extra in ("        if: false\n", "        continue-on-error: true\n",
+                      "        with:\n          token: ${{ secrets.OTHER }}\n"):
+            with self.subTest(extra=extra):
+                self.adopted()
+                self.write(".github/workflows/ci.yml", workflow(PIN_A) + extra)
+                self.commit()
+
+                result = self.guard()
+
+                self.assertEqual(result.code, 1)
+                self.assertIn("sophieships/repo-gates step changed in .github/workflows/ci.yml", result.out)
+
+    def test_an_edit_outside_the_step_passes(self):
+        self.adopted()
+        self.write(".github/workflows/ci.yml", workflow(PIN_A) + "      - run: make test\n")
+        self.commit()
+
         self.assertEqual(self.guard().code, 0)
+
+    def test_a_step_whose_uses_line_is_not_first_is_found_whole(self):
+        step = ("jobs:\n  gates:\n    steps:\n      - name: Gates\n"
+                f"        uses: sophieships/repo-gates@{PIN_A}\n")
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+            self.write(".github/workflows/ci.yml", step)
+        self.write(".github/workflows/ci.yml", step.replace("      - name: Gates\n",
+                                                            "      - name: Gates\n        if: false\n"))
+        self.commit()
+
+        self.assertIn("step changed in .github/workflows/ci.yml", self.guard().out)
 
     def test_a_tag_or_branch_pin_is_refused(self):
         self.adopted()

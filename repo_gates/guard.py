@@ -7,9 +7,14 @@ Compares head with merge-base(base, head). Loosening is any of:
 - an allowance or ceiling added or raised;
 - a .gitattributes rule added that sets size-class, binary, -diff, linguist-generated,
   linguist-vendored or -size-cap, directly or through an [attr] macro;
-- fewer `uses: sophieships/repo-gates@...` steps in .github/workflows than before;
-- a workflow pin that is not a full commit SHA, or that differs from `version` in the
-  config. Moving the pin in both places in the same change passes.
+- a change to `version` or to the workflow's `sophieships/repo-gates@<sha>` pin: a new
+  pin is new rule code, and CI cannot check that the SHA is on repo-gates main;
+- fewer repo-gates steps in .github/workflows than before, or any other edit inside a
+  repo-gates step (an added `if:` or `continue-on-error:`, for example). A step runs
+  from its `- ` line to the next line at the same indentation or less.
+
+A pin that is not a full commit SHA, or that differs from `version`, fails whatever the
+labels say.
 """
 
 from __future__ import annotations
@@ -113,43 +118,92 @@ def attribute_rules(rev: str) -> set[str]:
     return {f"{path}: {pattern} {' '.join(fields)}" for path, pattern, fields in rules if loosens(fields)}
 
 
-def workflow_pins(rev: str) -> list[tuple[str, str]]:
-    """Return (workflow path, ref) for each step that uses the repo-gates action at rev."""
-    pins = []
+def _step_blocks(source: str) -> list[str]:
+    """Return the text of each workflow step that uses the repo-gates action, pin masked.
+
+    A step runs from its `- ` line to the next line at the same indentation or less.
+    """
+    lines = source.splitlines()
+    blocks = []
+    for i, line in enumerate(lines):
+        if not USES.match(line):
+            continue
+        uses_indent = len(line) - len(line.lstrip())
+        start = i
+        if not line.lstrip().startswith("- "):
+            start = next((j for j in range(i - 1, -1, -1)
+                          if lines[j].lstrip().startswith("- ")
+                          and len(lines[j]) - len(lines[j].lstrip()) < uses_indent), i)
+        dash = len(lines[start]) - len(lines[start].lstrip())
+        end = start + 1
+        while end < len(lines):
+            text = lines[end]
+            if text.strip() and len(text) - len(text.lstrip()) <= dash:
+                break
+            end += 1
+        block = "\n".join(l.rstrip() for l in lines[start:end]).rstrip()
+        blocks.append(re.sub(r"(sophieships/repo-gates@)[^\s\"'#]+", r"\1<pin>", block))
+    return blocks
+
+
+def workflow_steps(rev: str) -> list[tuple[str, str, str]]:
+    """Return (workflow path, pinned ref, masked step text) for each repo-gates step at rev."""
+    steps = []
     for path in gitio.list_files(rev):
         if WORKFLOW.match(path):
             source = (gitio.read_file(rev, path) or b"").decode(errors="replace")
-            pins.extend((path, ref) for ref in USES.findall(source))
-    return pins
+            refs = [m.group(1) for line in source.splitlines() if (m := USES.match(line))]
+            steps.extend((path, ref, block) for ref, block in zip(refs, _step_blocks(source)))
+    return steps
 
 
-def loosenings(merge_base: str, head: str) -> list[str]:
-    old, new = config_module.load(merge_base), config_module.load(head)
+def pin_errors(new: Config, steps: list[tuple[str, str, str]]) -> list[str]:
+    """Pins that are wrong whatever the labels: not a full SHA, or not the config's version."""
+    errors = []
+    for path, ref, _ in steps:
+        if not config_module.SHA.match(ref):
+            errors.append(f"{path} pins {ACTION}@{ref}; pin a full 40-character commit SHA")
+        elif ref != new.version:
+            errors.append(f"{path} pins {ACTION}@{ref} but {config_module.PATH} has version = {new.version!r}")
+    return errors
+
+
+def loosenings(old: Config, new: Config, merge_base: str, head: str,
+               old_steps: list, new_steps: list) -> list[str]:
     found = config_loosenings(old, new)
     found += [f".gitattributes rule added: {rule}" for rule in sorted(attribute_rules(head) - attribute_rules(merge_base))]
-    old_pins, new_pins = workflow_pins(merge_base), workflow_pins(head)
-    if len(new_pins) < len(old_pins):
-        found.append(f"{ACTION} steps in .github/workflows: {len(old_pins)} -> {len(new_pins)}")
-    for path, ref in new_pins:
-        if not config_module.SHA.match(ref):
-            found.append(f"{path} pins {ACTION}@{ref}; pin a full 40-character commit SHA")
-        elif ref != new.version:
-            found.append(f"{path} pins {ACTION}@{ref} but {config_module.PATH} has version = {new.version!r}")
+    if new.version != old.version:
+        found.append(f"repo-gates version changed: {old.version} -> {new.version}")
+    old_refs, new_refs = sorted({r for _, r, _ in old_steps}), sorted({r for _, r, _ in new_steps})
+    if new_steps and new_refs != old_refs:
+        found.append(f"{ACTION} workflow pin changed: {', '.join(old_refs) or 'none'} -> {', '.join(new_refs)}")
+    if len(new_steps) < len(old_steps):
+        found.append(f"{ACTION} steps in .github/workflows: {len(old_steps)} -> {len(new_steps)}")
+    elif old_steps and sorted((p, b) for p, _, b in new_steps) != sorted((p, b) for p, _, b in old_steps):
+        changed = sorted({p for p, _, b in new_steps} | {p for p, _, b in old_steps})
+        found.append(f"{ACTION} step changed in {', '.join(changed)}")
     return found
 
 
 def run(base: str, head: str, pr_number: int | None) -> int:
-    found = loosenings(gitio.merge_base(base, head), head)
+    merge_base = gitio.merge_base(base, head)
+    old, new = config_module.load(merge_base), config_module.load(head)
+    old_steps, new_steps = workflow_steps(merge_base), workflow_steps(head)
+    errors = pin_errors(new, new_steps)
+    found = loosenings(old, new, merge_base, head, old_steps, new_steps)
+    if errors:
+        print("The repo-gates pins are wrong; no label allows this:\n  " + "\n  ".join(errors))
     if not found:
-        print("The gates did not loosen.")
-        return 0
+        if not errors:
+            print("The gates did not loosen.")
+        return 1 if errors else 0
     listing = "\n  ".join(found)
     if pr_number is None:
         pr_number = github.current_branch_pr()
     labels = github.pull_request(pr_number).labels if pr_number is not None else frozenset()
     if LABEL in labels:
         print(f"The gates loosened, allowed by the `{LABEL}` label:\n  {listing}")
-        return 0
+        return 1 if errors else 0
     print(
         f"This change loosens the gates:\n  {listing}\n\n"
         f"Only Sophie applies the `{LABEL}` label that allows it. Undo the loosening, or say in "

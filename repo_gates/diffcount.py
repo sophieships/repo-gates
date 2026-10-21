@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 from . import gitio
 
-GREEN, MAGENTA, RED, BLUE = "32", "35", "31", "34"
+GREEN, MAGENTA, RED = "32", "35", "31"
 CONFIG = {
     "color.diff.new": "green",
     "color.diff.newMoved": "magenta",
@@ -72,7 +72,6 @@ class FileCount:
     new: int = 0
     moved: int = 0
     removed: int = 0
-    moved_away: int = 0
 
 
 def count(before: str, after: str) -> list[FileCount]:
@@ -117,8 +116,6 @@ def parse(out: str) -> list[FileCount]:
                 current.moved += 1
         elif colour == RED:
             current.removed += 1
-        elif colour == BLUE:
-            current.moved_away += 1
     return files
 
 

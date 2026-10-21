@@ -48,8 +48,8 @@ new 412 · moved 1,830 · deleted 960 · tests 650 · docs 40 · generated 3,100
 - Over the checkpoint: it asks whether part of the change stands on its own and should
   land first, and passes.
 - Over the block (1,200 by default): it fails unless Sophie approved the size, and
-  lists the moves that make a change smaller by making it better, the moves that are
-  forbidden, and the instruction not to shrink to fit.
+  points to the reduction pass in `~/.claude/skills/ship/size-review.md` (dotclaude),
+  which lists the allowed and forbidden moves, and says not to shrink to fit.
 
 Approval is the `size-ok` label, read fresh from the API with `gh` (a re-run's event
 payload keeps the labels of the first run):

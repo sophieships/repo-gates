@@ -181,8 +181,7 @@ class Thresholds(RepoCase):
         result = self.size()
 
         self.assertEqual(result.code, 1)
-        self.assertIn("Land a standalone part first", result.out)
-        self.assertIn("merging tests or adding helpers to save lines", result.out)
+        self.assertIn("~/.claude/skills/ship/size-review.md", result.out)
         self.assertIn("Do not shrink to fit", result.out)
         self.assertIn("Report the size instead.", result.out)
 

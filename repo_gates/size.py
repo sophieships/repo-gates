@@ -33,29 +33,8 @@ CHECKPOINT_QUESTION = (
 
 BLOCK_MESSAGE = f"""
 Over the block without approval. Stop adding scope and do not mark the pull request ready.
-One reduction pass, then report. Each allowed move makes the code better, and that is why
-it also makes it smaller:
-
-  1. Land a standalone part first: a shared model, a preparatory refactor, or a vertical
-     slice that works and is tested on its own (its own ticket with acceptance criteria).
-     The rest rebases onto it.
-  2. Reuse what exists: replace new code that duplicates an existing function, hook or
-     component.
-  3. Cut what the ticket did not ask for: speculative options, unused parameters,
-     abstractions with one caller, extras beyond the acceptance criteria. An extra worth
-     having becomes its own issue.
-  4. Separate mechanical change from behaviour change: renames, moves and codemods go in
-     their own pull request.
-
-Forbidden moves, which make the code shorter without making it better:
-
-  - compacting code or tests
-  - merging tests or adding helpers to save lines
-  - stripping docs or comments
-  - dropping an acceptance criterion
-  - a split whose first pull request does not work alone: a layer, code with no caller
-    until the next pull request, or two live APIs without a tracker
-  - reclassifying paths (size-class or generated marks in .gitattributes)
+Run one reduction pass with the allowed and forbidden moves in
+~/.claude/skills/ship/size-review.md (dotclaude), apply what it finds, and measure again.
 
 {NO_SHRINK}
 

@@ -281,9 +281,10 @@ class Approval(RepoCase):
 
     def test_the_estimate_line_accepts_markdown_commas_and_any_case(self):
         self.over_block(1201)
-        github = FakeGitHub(issues={9: {"labels": ["size-ok"], "body": "- **SIZE ESTIMATE:** ~1,400 lines"}})
+        github = FakeGitHub(prs={7: {"closing": [9]}},
+                            issues={9: {"labels": ["size-ok"], "body": "- **SIZE ESTIMATE:** ~1,400 lines"}})
 
-        result = self.size("--issue", "9", github=github)
+        result = self.size("--pr", "7", github=github)
 
         self.assertEqual(result.code, 0)
         self.assertIn("size estimate 1,400 covers up to 2,800 new lines", result.out)
@@ -300,7 +301,7 @@ class Approval(RepoCase):
         result = self.size()
 
         self.assertEqual(result.code, 1)
-        self.assertIn("pass --pr N, or --issue N", result.out)
+        self.assertIn("open the draft pull request, or pass --pr N", result.out)
 
     def test_a_failed_approval_lookup_passes_under_notice_only(self):
         with self.on_main():

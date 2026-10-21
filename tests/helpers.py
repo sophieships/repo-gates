@@ -67,15 +67,13 @@ class FakeGitHub:
         fields = dict(a.split("=", 1) for a in args if "=" in a and not a.startswith("query="))
         query = next(a for a in args if a.startswith("query="))
         number = int(fields["number"])
-        if "pullRequest(" in query:
-            pr = self.prs.get(number)
-            node = None if pr is None else {
-                "labels": {"nodes": [{"name": n} for n in pr.get("labels", [])]},
-                "closingIssuesReferences": {"nodes": [self._issue(i) for i in pr.get("closing", [])]},
-            }
-            return json.dumps({"data": {"repository": {"nameWithOwner": self.REPO, "pullRequest": node}}})
-        node = self._issue(number) if number in self.issues else None
-        return json.dumps({"data": {"repository": {"issue": node}}})
+        assert "pullRequest(" in query
+        pr = self.prs.get(number)
+        node = None if pr is None else {
+            "labels": {"nodes": [{"name": n} for n in pr.get("labels", [])]},
+            "closingIssuesReferences": {"nodes": [self._issue(i) for i in pr.get("closing", [])]},
+        }
+        return json.dumps({"data": {"repository": {"nameWithOwner": self.REPO, "pullRequest": node}}})
 
 
 class RepoCase(unittest.TestCase):

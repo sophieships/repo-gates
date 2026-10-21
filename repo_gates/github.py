@@ -30,15 +30,6 @@ query($owner: String!, $repo: String!, $number: Int!) {
 }
 """
 
-ISSUE_QUERY = """
-query($owner: String!, $repo: String!, $number: Int!) {
-  repository(owner: $owner, name: $repo) {
-    issue(number: $number) { number body labels(first: 100) { nodes { name } } }
-  }
-}
-"""
-
-
 @dataclass(frozen=True)
 class Issue:
     number: int
@@ -99,13 +90,6 @@ def pull_request(number: int) -> PullRequest:
         closing_issues=tuple(_issue(n) for n in node["closingIssuesReferences"]["nodes"]
                              if n["repository"]["nameWithOwner"].lower() == own),
     )
-
-
-def issue(number: int) -> Issue:
-    node = _graphql(ISSUE_QUERY, number)["issue"]
-    if node is None:
-        raise GateError(f"issue #{number} not found")
-    return _issue(node)
 
 
 def current_branch_pr() -> int | None:

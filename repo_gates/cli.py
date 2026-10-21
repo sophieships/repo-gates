@@ -20,7 +20,6 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--base", required=True, help="the branch the change merges into, e.g. origin/main")
     s.add_argument("--head", default="HEAD")
     s.add_argument("--pr", type=int, help="pull request whose labels and closing issues may approve the size")
-    s.add_argument("--issue", type=int, help="issue whose size-ok label and size estimate may approve the size")
 
     f = sub.add_parser("file-size", help="refuse files over the size cap")
     mode = f.add_mutually_exclusive_group(required=True)
@@ -43,7 +42,7 @@ def run(args: argparse.Namespace) -> int:
         return file_size.run(gitio.merge_base(base, head), head, config.load(head))
     base, head = gitio.resolve(args.base), gitio.resolve(args.head)
     if args.command == "size":
-        return size.run(base, head, config.load(head), args.pr, args.issue)
+        return size.run(base, head, config.load(head), args.pr)
     return guard.run(base, head, args.pr)
 
 

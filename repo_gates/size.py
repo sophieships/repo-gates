@@ -137,22 +137,20 @@ def approval(new: int, pr: github.PullRequest | None, issues: list[github.Issue]
                 f"covers up to {2 * n:,} new lines; this change has {new:,}."
             )
     if pr is None and not issues:
-        notes.append("No pull request or issue to check: pass --pr N, or --issue N before a pull request exists.")
+        notes.append("No pull request to check: open the draft pull request, or pass --pr N.")
     return False, notes
 
 
-def approvers(pr_number: int | None, issue_number: int | None) -> tuple[github.PullRequest | None, list[github.Issue]]:
+def approvers(pr_number: int | None) -> tuple[github.PullRequest | None, list[github.Issue]]:
     """Read the pull request and the issues whose labels may approve the size."""
-    if pr_number is None and issue_number is None:
+    if pr_number is None:
         pr_number = github.current_branch_pr()
     pr = github.pull_request(pr_number) if pr_number is not None else None
     issues = list(pr.closing_issues) if pr else []
-    if issue_number is not None and all(i.number != issue_number for i in issues):
-        issues.append(github.issue(issue_number))
     return pr, issues
 
 
-def run(base: str, head: str, config: Config, pr_number: int | None, issue_number: int | None) -> int:
+def run(base: str, head: str, config: Config, pr_number: int | None) -> int:
     result = measure(gitio.merge_base(base, head), head)
     print(result.line(config))
     for c in result.production_files[:TOP_FILES]:
@@ -163,7 +161,7 @@ def run(base: str, head: str, config: Config, pr_number: int | None, issue_numbe
         return 0
 
     try:
-        approved, notes = approval(result.new, *approvers(pr_number, issue_number))
+        approved, notes = approval(result.new, *approvers(pr_number))
     except gitio.GateError as exc:
         # In a notice-only week a missing token scope must not block; report it and pass.
         if not config.notice_only:

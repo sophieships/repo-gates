@@ -209,8 +209,8 @@ main's.
 
 Add `gates` to the repo's verify target (vocal-analyzer: `verify:`; fermplot: the
 target its AGENTS.md names as the local gate). Over the block, `size` looks up the
-branch's pull request with `gh` for a `size-ok` label; before a pull request exists,
-run `$(REPO_GATES) size --base origin/main --issue N` to check an approved issue.
+branch's pull request with `gh` for a `size-ok` label on it or on the issue it closes;
+open the draft pull request on the first push so that lookup has something to find.
 
 ## 6. Delete the old copies in the same pull request
 

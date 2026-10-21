@@ -111,7 +111,8 @@ its own limit. The guard compares `head` with `merge-base(base, head)` and fails
 unless the pull request has the `ratchet-loosen` label, when the change:
 
 - raises `checkpoint`, `block`, `cap` or `allowance_max`, or turns on `notice_only`;
-- adds or raises an allowance or a ceiling;
+- raises a file's limit (its allowance, else its ceiling, else the cap) for any path
+  named in the old or new config, so deleting an allowance under a higher ceiling counts;
 - takes a file out of production or out of the file-size cap: every file at `head` is
   classified under the merge base's `.gitattributes` and under `head`'s, so adding,
   deleting or reordering a rule counts;

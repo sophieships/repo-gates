@@ -74,13 +74,19 @@ def is_skipped(attrs: dict[str, str]) -> bool:
     return classes.is_generated(attrs) or attrs.get("size-cap") == "unset"
 
 
+def limits(config: Config) -> dict[str, tuple[int, str]]:
+    """Return {path: (bytes, "allowance" or "ceiling")}; an allowance overrides a ceiling."""
+    allowed = {p: (n, "ceiling") for p, n in config.ceilings.items()}
+    allowed.update({p: (min(n, config.allowance_max), "allowance") for p, n in config.allowances.items()})
+    return allowed
+
+
 def failures(before: str, after: str | None, config: Config) -> list[tuple[str, int, str]]:
     """Return (path, size, reason) for each file over its limit; after None is the index."""
     changed = changed_paths(before, after)
     attrs = gitio.attributes([path for path, _ in changed], after)
     source_attrs = gitio.attributes([source for path, source in changed if source != path], before)
-    allowed = {p: (n, "ceiling") for p, n in config.ceilings.items()}
-    allowed.update({p: (min(n, config.allowance_max), "allowance") for p, n in config.allowances.items()})
+    allowed = limits(config)
     found = []
     for path, source in changed:
         if is_skipped(attrs.get(path, {})):

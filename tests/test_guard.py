@@ -75,9 +75,20 @@ class Guard(RepoCase):
         result = self.guard()
 
         self.assertEqual(result.code, 1)
-        for line in ("size.notice_only turned on", "ceiling raised: app/a.py 29,000 -> 31,000",
-                     "ceiling added: app/new.py = 24,000", "allowance added: app/c.py = 30,000"):
+        for line in ("size.notice_only turned on", "file limit raised: app/a.py 29,000 -> 31,000 bytes",
+                     "file limit raised: app/new.py 20,000 -> 24,000 bytes",
+                     "file limit raised: app/c.py 20,000 -> 30,000 bytes"):
             self.assertIn(line, result.out)
+
+    def test_deleting_an_allowance_under_a_higher_ceiling_is_refused(self):
+        self.adopted('[file_size.allowances]\n"app/a.py" = 26000\n\n[file_size.ceilings]\n"app/a.py" = 35000\n')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.ceilings]\n"app/a.py" = 35000\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("file limit raised: app/a.py 26,000 -> 35,000 bytes", result.out)
 
     def test_a_mismatched_pin_is_refused_even_with_the_label(self):
         self.adopted()

@@ -4,7 +4,8 @@ Compares head with merge-base(base, head). Loosening is any of:
 
 - a raised threshold, cap or allowance maximum in .repo-gates.toml, or notice_only
   turned on;
-- an allowance or ceiling added or raised;
+- a file's limit raised: its allowance, else its ceiling, else the cap, for every
+  path named in either config (deleting an allowance under a higher ceiling raises it);
 - a file at head that is production, or inside the file-size cap, under the merge
   base's attributes and is not under head's (a rule added, removed or reordered);
 - a .gitattributes rule added that sets size-class (other than production), binary,
@@ -51,15 +52,18 @@ def config_loosenings(old: Config, new: Config) -> list[str]:
             found.append(f"{name} raised: {before:,} -> {after:,}")
     if new.notice_only and not old.notice_only:
         found.append("size.notice_only turned on")
-    for section in ("allowances", "ceilings"):
-        before_limits, after_limits = getattr(old, section), getattr(new, section)
-        for path, after in sorted(after_limits.items()):
-            before = before_limits.get(path)
-            if before is None:
-                found.append(f"{section[:-1]} added: {path} = {after:,}")
-            elif after > before:
-                found.append(f"{section[:-1]} raised: {path} {before:,} -> {after:,}")
+    old_limits, new_limits = file_size.limits(old), file_size.limits(new)
+    for path in sorted(old_limits.keys() | new_limits.keys()):
+        before, after = _file_limit(old, old_limits, path), _file_limit(new, new_limits, path)
+        if after > before:
+            found.append(f"file limit raised: {path} {before:,} -> {after:,} bytes")
     return found
+
+
+def _file_limit(config: Config, limits: dict[str, tuple[int, str]], path: str) -> int:
+    """The most bytes path may have: its allowance, else its ceiling, else the cap. A file
+    at or under the cap always passes, so a limit below the cap counts as the cap."""
+    return max(limits.get(path, (config.cap, ""))[0], config.cap)
 
 
 def _split_rule(line: str) -> tuple[str, list[str]] | None:

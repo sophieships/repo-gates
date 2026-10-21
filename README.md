@@ -112,9 +112,12 @@ unless the pull request has the `ratchet-loosen` label, when the change:
 
 - raises `checkpoint`, `block`, `cap` or `allowance_max`, or turns on `notice_only`;
 - adds or raises an allowance or a ceiling;
-- adds a `.gitattributes` rule (in any directory) that sets `size-class`, `binary`,
-  `-diff`, `linguist-generated`, `linguist-vendored` or `-size-cap`, directly or through
-  an `[attr]` macro;
+- takes a file out of production or out of the file-size cap: every file at `head` is
+  classified under the merge base's `.gitattributes` and under `head`'s, so adding,
+  deleting or reordering a rule counts;
+- adds a `.gitattributes` rule (in any directory) that sets `size-class` other than
+  `production`, `binary`, `-diff`, `linguist-generated`, `linguist-vendored` or
+  `-size-cap`, directly or through an `[attr]` macro, even before any file matches it;
 - changes `version` in `.repo-gates.toml` or the workflow's
   `sophieships/repo-gates@<sha>` pin. A new pin is new rule code, and CI cannot check
   that the SHA is on repo-gates main, because the workflow token cannot read this

@@ -5,8 +5,11 @@ Compares head with merge-base(base, head). Loosening is any of:
 - a raised threshold, cap or allowance maximum in .repo-gates.toml, or notice_only
   turned on;
 - an allowance or ceiling added or raised;
-- a .gitattributes rule added that sets size-class, binary, -diff, linguist-generated,
-  linguist-vendored or -size-cap, directly or through an [attr] macro;
+- a file at head that is production, or inside the file-size cap, under the merge
+  base's attributes and is not under head's (a rule added, removed or reordered);
+- a .gitattributes rule added that sets size-class (other than production), binary,
+  -diff, linguist-generated, linguist-vendored or -size-cap, directly or through an
+  [attr] macro, which also catches a rule written before the files it will cover;
 - a change to `version` or to the workflow's `sophieships/repo-gates@<sha>` pin: a new
   pin is new rule code, and CI cannot check that the SHA is on repo-gates main;
 - fewer repo-gates steps in .github/workflows than before, or any other edit inside a
@@ -22,7 +25,7 @@ from __future__ import annotations
 import re
 
 from . import config as config_module
-from . import github, gitio
+from . import classes, file_size, github, gitio
 from .config import Config
 
 LABEL = "ratchet-loosen"
@@ -86,7 +89,12 @@ def _state(field: str) -> tuple[str, str]:
 
 
 def attribute_rules(rev: str) -> set[str]:
-    """Return every .gitattributes rule at rev that takes paths out of a gate's count."""
+    """Return every .gitattributes rule at rev that takes paths out of a gate's count.
+
+    This catches a rule added ahead of the files it will cover; path_class_changes
+    catches what a rule does to the files that exist. size-class=production only ever
+    puts a path back in the count, so it is not listed.
+    """
     rules: list[tuple[str, str, list[str]]] = []
     for path in gitio.list_files(rev):
         if path.rsplit("/", 1)[-1] != ".gitattributes":
@@ -102,7 +110,7 @@ def attribute_rules(rev: str) -> set[str]:
     def loosens(fields: list[str]) -> bool:
         for field in fields:
             name, state = _state(field)
-            if (name, state) in LOOSE_STATES or (name == "size-class" and state != "unspecified"):
+            if (name, state) in LOOSE_STATES or (name == "size-class" and state not in ("unspecified", "production")):
                 return True
             if state == "set" and name in loose_macros:
                 return True
@@ -116,6 +124,22 @@ def attribute_rules(rev: str) -> set[str]:
                 loose_macros.add(name)
                 changed = True
     return {f"{path}: {pattern} {' '.join(fields)}" for path, pattern, fields in rules if loosens(fields)}
+
+
+def path_class_changes(merge_base: str, head: str) -> list[str]:
+    """Classify every file at head under merge_base's attributes and under head's, and
+    return each one that left production or left the file-size cap."""
+    paths = gitio.list_files(head)
+    old_attrs, new_attrs = gitio.attributes(paths, merge_base), gitio.attributes(paths, head)
+    found = []
+    for path in paths:
+        old, new = old_attrs.get(path, {}), new_attrs.get(path, {})
+        old_class, new_class = classes.classify(path, old), classes.classify(path, new)
+        if old_class == classes.PRODUCTION and new_class != classes.PRODUCTION:
+            found.append(f"path class changed: {path} {old_class} -> {new_class}")
+        if not file_size.is_skipped(old) and file_size.is_skipped(new):
+            found.append(f"left the file-size cap: {path}")
+    return found
 
 
 def _step_blocks(source: str) -> list[str]:
@@ -172,6 +196,7 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str,
                old_steps: list, new_steps: list) -> list[str]:
     found = config_loosenings(old, new)
     found += [f".gitattributes rule added: {rule}" for rule in sorted(attribute_rules(head) - attribute_rules(merge_base))]
+    found += path_class_changes(merge_base, head)
     if new.version != old.version:
         found.append(f"repo-gates version changed: {old.version} -> {new.version}")
     old_refs, new_refs = sorted({r for _, r, _ in old_steps}), sorted({r for _, r, _ in new_steps})

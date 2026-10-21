@@ -170,6 +170,44 @@ class Guard(RepoCase):
             self.assertIn(f".gitattributes rule added: {rule}", result.out)
         self.assertNotIn("*.png", result.out)
 
+    def test_deleting_a_rule_that_puts_a_path_back_in_production_is_refused(self):
+        with self.on_main():
+            self.write(".gitattributes", "*.png binary\ndocs/site/** size-class=production\n")
+            self.write("docs/site/build.py", "print('build')\n")
+        self.write(".gitattributes", "*.png binary\n")
+        self.write("docs/site/build.py", "print('build')\n" * 1300)
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("path class changed: docs/site/build.py production -> docs", result.out)
+
+    def test_a_duplicated_rule_that_overrides_a_later_one_is_refused(self):
+        with self.on_main():
+            self.write(".gitattributes", "*.py linguist-generated\napp/** linguist-generated=false\n")
+            self.write("app/a.py", "a = 1\n")
+        self.write(".gitattributes", "*.py linguist-generated\napp/** linguist-generated=false\n"
+                                     "*.py linguist-generated\n")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("path class changed: app/a.py production -> generated", result.out)
+        self.assertIn("left the file-size cap: app/a.py", result.out)
+
+    def test_putting_a_path_back_in_production_passes(self):
+        with self.on_main():
+            self.write("docs/site/build.py", "print('build')\n")
+        self.write(".gitattributes", "docs/site/** size-class=production\n")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
     def test_attribute_rules_that_do_not_skip_pass(self):
         with self.on_main():
             self.write(".gitattributes", "*.png binary\n")

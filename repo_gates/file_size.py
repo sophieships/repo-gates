@@ -8,7 +8,8 @@ A file at or under the cap passes. A file over it:
   the ceiling;
 - else fails when it is new, crossed the cap in this change, or grew.
 
-A renamed file is compared with its size under its old name.
+A renamed file is compared with its size under its old name, or is new if its old
+path was skipped.
 
 Limits come from the change's own .repo-gates.toml; `repo-gates guard` refuses a pull
 request that loosens them. Paths marked binary, -diff, linguist-generated,
@@ -77,6 +78,7 @@ def failures(before: str, after: str | None, config: Config) -> list[tuple[str, 
     """Return (path, size, reason) for each file over its limit; after None is the index."""
     changed = changed_paths(before, after)
     attrs = gitio.attributes([path for path, _ in changed], after)
+    source_attrs = gitio.attributes([source for path, source in changed if source != path], before)
     allowed = {p: (n, "ceiling") for p, n in config.ceilings.items()}
     allowed.update({p: (min(n, config.allowance_max), "allowance") for p, n in config.allowances.items()})
     found = []
@@ -91,7 +93,9 @@ def failures(before: str, after: str | None, config: Config) -> list[tuple[str, 
             if size > limit:
                 found.append((path, size, f"{kind} {limit:,} bytes"))
             continue
-        old = gitio.blob_size(before, source)
+        # A file renamed from an exempt path was never held to the cap: it is new to it.
+        exempt_source = source != path and is_skipped(source_attrs.get(source, {}))
+        old = None if exempt_source else gitio.blob_size(before, source)
         if old is None:
             found.append((path, size, "new file"))
         elif old <= config.cap or size > old:

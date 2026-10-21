@@ -64,6 +64,19 @@ class FileSize(RepoCase):
                 self.assertIn("web/moved_big.py: 37,990 bytes, 12 lines (was 34,990 bytes)", result.out)
                 self.assertNotIn("web/legacy.py", result.out)
 
+    def test_a_file_renamed_from_an_exempt_path_is_a_new_file(self):
+        with self.on_main():
+            self.write(".gitattributes", "*.csv -size-cap\n")
+            self.write_bytes("data/rows.csv", 60_000)
+        self.remove("data/rows.csv")
+        self.write_bytes("src/rows.py", 60_000)
+        self.commit()
+
+        result = self.cap()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("src/rows.py: 60,000 bytes, 1 lines (new file)", result.out)
+
     def test_an_over_cap_file_grows_up_to_its_ceiling_and_no_further(self):
         with self.on_main():
             self.write_bytes("app/legacy.py", 25_000)

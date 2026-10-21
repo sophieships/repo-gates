@@ -1,0 +1,146 @@
+"""repo-gates guard on throwaway repositories."""
+
+import unittest
+
+from tests.helpers import FakeGitHub, RepoCase
+
+PIN_A = "a" * 40
+PIN_B = "b" * 40
+
+
+def workflow(pin: str) -> str:
+    return (
+        "jobs:\n  gates:\n    steps:\n"
+        "      - uses: actions/checkout@v6\n        with:\n          fetch-depth: 0\n"
+        f"      - uses: sophieships/repo-gates@{pin}\n"
+    )
+
+
+class Guard(RepoCase):
+    def guard(self, labels=()):
+        github = FakeGitHub(prs={5: {"labels": list(labels)}})
+        return self.cli("guard", "--base", "main", "--pr", "5", github=github)
+
+    def adopted(self, config: str = "") -> None:
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{config}')
+            self.write(".github/workflows/ci.yml", workflow(PIN_A))
+
+    def test_an_unchanged_or_tightened_config_passes(self):
+        self.adopted('[size]\ncheckpoint = 600\nblock = 1200\n\n[file_size.ceilings]\n"app/a.py" = 29000\n')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[size]\ncheckpoint = 500\nblock = 1000\n\n'
+                                       '[file_size.ceilings]\n"app/a.py" = 26000\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
+    def test_a_raised_threshold_needs_ratchet_loosen(self):
+        self.adopted("[size]\nblock = 1200\n")
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[size]\nblock = 1500\n')
+        self.commit()
+
+        refused = self.guard()
+        self.assertEqual(refused.code, 1)
+        self.assertIn("block raised: 1,200 -> 1,500", refused.out)
+        self.assertIn("Only Sophie applies the `ratchet-loosen` label", refused.out)
+
+        allowed = self.guard(["ratchet-loosen"])
+        self.assertEqual(allowed.code, 0)
+        self.assertIn("allowed by the `ratchet-loosen` label", allowed.out)
+
+    def test_a_raise_over_the_default_counts_when_the_key_was_absent(self):
+        self.adopted()
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size]\ncap = 25000\n')
+        self.commit()
+
+        self.assertIn("cap raised: 20,000 -> 25,000", self.guard().out)
+
+    def test_size_ok_does_not_stand_in_for_ratchet_loosen(self):
+        self.adopted()
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[size]\ncheckpoint = 700\n')
+        self.commit()
+
+        self.assertEqual(self.guard(["size-ok"]).code, 1)
+
+    def test_allowances_ceilings_and_notice_only_are_guarded(self):
+        self.adopted('[file_size.ceilings]\n"app/a.py" = 29000\n')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[size]\nnotice_only = true\n\n'
+                                       '[file_size.ceilings]\n"app/a.py" = 31000\n"app/new.py" = 24000\n\n'
+                                       '[file_size.allowances]\n"app/c.py" = 30000\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        for line in ("size.notice_only turned on", "ceiling raised: app/a.py 29,000 -> 31,000",
+                     "ceiling added: app/new.py = 24,000", "allowance added: app/c.py = 30,000"):
+            self.assertIn(line, result.out)
+
+    def test_a_mismatched_pin_is_refused(self):
+        self.adopted()
+        self.write(".github/workflows/ci.yml", workflow(PIN_B))
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn(f".github/workflows/ci.yml pins sophieships/repo-gates@{PIN_B} but "
+                      f".repo-gates.toml has version = '{PIN_A}'", result.out)
+
+    def test_moving_the_pin_in_both_places_passes(self):
+        self.adopted()
+        self.write(".github/workflows/ci.yml", workflow(PIN_B))
+        self.write(".repo-gates.toml", f'version = "{PIN_B}"\n')
+        self.commit()
+
+        self.assertEqual(self.guard().code, 0)
+
+    def test_a_tag_or_branch_pin_is_refused(self):
+        self.adopted()
+        self.write(".github/workflows/ci.yml", workflow("main"))
+        self.commit()
+
+        self.assertIn("pin a full 40-character commit SHA", self.guard().out)
+
+    def test_removing_the_step_is_refused(self):
+        self.adopted()
+        self.write(".github/workflows/ci.yml", "jobs:\n  gates:\n    steps:\n      - run: true\n")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("sophieships/repo-gates steps in .github/workflows: 1 -> 0", result.out)
+
+    def test_attribute_rules_that_skip_or_reclassify_paths_are_refused(self):
+        with self.on_main():
+            self.write(".gitattributes", "*.png binary\n# linguist-generated outputs\n")
+        self.write(".gitattributes", "*.png binary\n# linguist-generated outputs\n"
+                                     "*.csv -size-cap\nseeds/** size-class=fixture\n"
+                                     "[attr]gen linguist-generated\nout/** gen\n")
+        self.write("app/.gitattributes", "*.py -diff\n")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        for rule in (".gitattributes: *.csv -size-cap", ".gitattributes: seeds/** size-class=fixture",
+                     ".gitattributes: [attr]gen linguist-generated", ".gitattributes: out/** gen",
+                     "app/.gitattributes: *.py -diff"):
+            self.assertIn(f".gitattributes rule added: {rule}", result.out)
+        self.assertNotIn("*.png", result.out)
+
+    def test_attribute_rules_that_do_not_skip_pass(self):
+        with self.on_main():
+            self.write(".gitattributes", "*.png binary\n")
+        self.write(".gitattributes", "*.sh text eol=lf\n# *.py linguist-generated\n*.ts linguist-generated=false\n")
+        self.commit()
+
+        self.assertEqual(self.guard().code, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

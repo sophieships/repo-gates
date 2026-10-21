@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import config, file_size, gitio, size
+from . import config, file_size, gitio, guard, size
 from .gitio import GateError
 
 
@@ -26,6 +26,11 @@ def parser() -> argparse.ArgumentParser:
     mode = f.add_mutually_exclusive_group(required=True)
     mode.add_argument("--staged", action="store_true", help="check the index against HEAD (pre-commit hook)")
     mode.add_argument("--range", nargs=2, metavar=("BASE", "HEAD"), help="check merge-base(BASE, HEAD)..HEAD")
+
+    g = sub.add_parser("guard", help="refuse a change that loosens the gates without ratchet-loosen")
+    g.add_argument("--base", required=True)
+    g.add_argument("--head", default="HEAD")
+    g.add_argument("--pr", type=int)
     return p
 
 
@@ -37,7 +42,9 @@ def run(args: argparse.Namespace) -> int:
         base, head = (gitio.resolve(r) for r in args.range)
         return file_size.run(gitio.merge_base(base, head), head, config.load(head))
     base, head = gitio.resolve(args.base), gitio.resolve(args.head)
-    return size.run(base, head, config.load(head), args.pr, args.issue)
+    if args.command == "size":
+        return size.run(base, head, config.load(head), args.pr, args.issue)
+    return guard.run(base, head, args.pr)
 
 
 def main(argv: list[str] | None = None) -> int:

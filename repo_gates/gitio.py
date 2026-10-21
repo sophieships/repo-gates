@@ -86,7 +86,8 @@ def attributes(paths: list[str], rev: str | None) -> dict[str, dict[str, str]]:
     """
     if not paths:
         return {}
-    args = ["check-attr", "-z", "--stdin", "--cached", *ATTRIBUTES]
+    # core.attributesFile is set outside the repository, so it is ignored here as in the diff.
+    args = ["-c", f"core.attributesFile={os.devnull}", "check-attr", "-z", "--stdin", "--cached", *ATTRIBUTES]
     stdin = "\0".join(paths).encode(errors="surrogateescape") + b"\0"
     if rev is None:
         out = git(*args, input=stdin)

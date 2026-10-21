@@ -124,6 +124,17 @@ class Counting(RepoCase):
         self.assertEqual(self.size_line(self.size("--head", "HEAD")),
                          f"new 3 · moved 0 · deleted 0 · tests 0 · docs 0 · generated 0 {DEFAULTS}")
 
+    def test_a_core_attributes_file_does_not_change_the_classes(self):
+        self.write("app/feature.py", code_lines(3, "feature"))
+        self.commit()
+        outside = os.path.join(self.repo, ".git", "outside-attributes")
+        with open(outside, "w") as f:
+            f.write("*.py linguist-generated\n")
+        git(self.repo, "config", "core.attributesFile", outside)
+
+        self.assertEqual(self.size_line(self.size()),
+                         f"new 3 · moved 0 · deleted 0 · tests 0 · docs 0 · generated 0 {DEFAULTS}")
+
     def test_user_git_config_does_not_change_the_count(self):
         with self.on_main():
             self.write("app/a.py", code_lines(40, "moving") + code_lines(5, "staying"))

@@ -300,5 +300,5 @@ check exists, and before merging it.
 - The pull request's CI log shows `== repo-gates guard`, `== repo-gates file-size` and
   `== repo-gates size`, each with its result, and the size line.
 - `make gates` and a commit through the hook both run locally.
-- `git grep -n -e pr_size -e check_file_size` finds nothing.
+- `git grep -n -e scripts/pr_size -e scripts/check_file_size` finds nothing.
 - `gh api repos/sophieships/<repo>/rulesets` lists the ruleset.

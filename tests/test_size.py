@@ -245,6 +245,28 @@ class Approval(RepoCase):
         self.assertIn("Issue #3 has `size-ok` with size estimate 500, which covers up to 1,000 new lines; "
                       "this change has 1,001.", result.out)
 
+    def test_a_closing_issue_in_another_repository_does_not_approve(self):
+        self.over_block(1201)
+        github = FakeGitHub(prs={7: {"closing": [3]}},
+                            issues={3: {"labels": ["size-ok"], "body": "Size estimate: 5,000",
+                                        "repo": "sophieships/other-repo"}})
+
+        result = self.size("--pr", "7", github=github)
+
+        self.assertEqual(result.code, 1)
+        self.assertNotIn("Issue #3", result.out)
+
+    def test_the_closing_issue_repository_matches_in_any_case(self):
+        self.over_block(1201)
+        github = FakeGitHub(prs={7: {"closing": [3]}},
+                            issues={3: {"labels": ["size-ok"], "body": "Size estimate: 5,000",
+                                        "repo": "SophieShips/App"}})
+
+        result = self.size("--pr", "7", github=github)
+
+        self.assertEqual(result.code, 0)
+        self.assertIn("Approved by `size-ok` on issue #3", result.out)
+
     def test_an_issue_needs_both_the_label_and_the_estimate(self):
         self.over_block(1201)
         github = FakeGitHub(prs={7: {"closing": [3, 4]}},

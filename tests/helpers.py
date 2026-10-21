@@ -36,7 +36,8 @@ class FakeGitHub:
     """Answers the gh calls in repo_gates.github from dictionaries.
 
     prs: {number: {"labels": [...], "closing": [issue numbers]}}
-    issues: {number: {"labels": [...], "body": "..."}}
+    issues: {number: {"labels": [...], "body": "...", "repo": "owner/name"}}; an issue's repo
+      defaults to REPO, the repository the pull requests are in
     api_error: when set, `gh api graphql` fails with this message, as gh does on HTTP 403
     """
 
@@ -47,9 +48,12 @@ class FakeGitHub:
         self.api_error = api_error
         self.calls: list[tuple[str, ...]] = []
 
+    REPO = "sophieships/app"
+
     def _issue(self, number):
         issue = self.issues[number]
         return {"number": number, "body": issue.get("body", ""),
+                "repository": {"nameWithOwner": issue.get("repo", self.REPO)},
                 "labels": {"nodes": [{"name": n} for n in issue.get("labels", [])]}}
 
     def __call__(self, *args: str) -> str:
@@ -69,7 +73,7 @@ class FakeGitHub:
                 "labels": {"nodes": [{"name": n} for n in pr.get("labels", [])]},
                 "closingIssuesReferences": {"nodes": [self._issue(i) for i in pr.get("closing", [])]},
             }
-            return json.dumps({"data": {"repository": {"pullRequest": node}}})
+            return json.dumps({"data": {"repository": {"nameWithOwner": self.REPO, "pullRequest": node}}})
         node = self._issue(number) if number in self.issues else None
         return json.dumps({"data": {"repository": {"issue": node}}})
 

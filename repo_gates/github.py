@@ -19,10 +19,11 @@ from .gitio import GateError
 PR_QUERY = """
 query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
+    nameWithOwner
     pullRequest(number: $number) {
       labels(first: 100) { nodes { name } }
       closingIssuesReferences(first: 50) {
-        nodes { number body labels(first: 100) { nodes { name } } }
+        nodes { number body repository { nameWithOwner } labels(first: 100) { nodes { name } } }
       }
     }
   }
@@ -85,13 +86,18 @@ def _issue(node: dict) -> Issue:
 
 
 def pull_request(number: int) -> PullRequest:
-    node = _graphql(PR_QUERY, number)["pullRequest"]
+    """Read a pull request. Only closing issues in its own repository are kept: `Closes
+    owner/other#N` must not let an issue elsewhere approve this repository's change."""
+    repository = _graphql(PR_QUERY, number)
+    node = repository["pullRequest"]
     if node is None:
         raise GateError(f"pull request #{number} not found")
+    own = repository["nameWithOwner"].lower()
     return PullRequest(
         number=number,
         labels=frozenset(label["name"] for label in node["labels"]["nodes"]),
-        closing_issues=tuple(_issue(n) for n in node["closingIssuesReferences"]["nodes"]),
+        closing_issues=tuple(_issue(n) for n in node["closingIssuesReferences"]["nodes"]
+                             if n["repository"]["nameWithOwner"].lower() == own),
     )
 
 

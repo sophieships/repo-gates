@@ -55,10 +55,10 @@ Approval is the `size-ok` label, read fresh from the API with `gh` (a re-run's e
 payload keeps the labels of the first run):
 
 - on the pull request (`--pr N`); or
-- on an issue the pull request closes (GraphQL `closingIssuesReferences`), or the issue
-  given with `--issue N` before a pull request exists, when its body has a line
-  `Size estimate: N` (case-insensitive; `~`, commas and Markdown emphasis are
-  accepted). It covers changes of up to 2N new lines.
+- on an issue in the same repository that the pull request closes (GraphQL
+  `closingIssuesReferences`), or the issue given with `--issue N` before a pull
+  request exists, when its body has a line `Size estimate: N` (case-insensitive; `~`,
+  commas and Markdown emphasis are accepted). It covers changes of up to 2N new lines.
 
 Without `--pr` or `--issue`, a run over the block looks up the open pull request of the
 checked-out branch with `gh pr view`.

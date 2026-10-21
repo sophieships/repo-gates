@@ -33,8 +33,8 @@ CHECKPOINT_QUESTION = (
 
 BLOCK_MESSAGE = f"""
 Over the block without approval. Stop adding scope and do not mark the pull request ready.
-Run one reduction pass with the allowed and forbidden moves in
-~/.claude/skills/ship/size-review.md (dotclaude), apply what it finds, and measure again.
+The orchestrator runs one reduction pass: a fresh size reviewer given
+~/.claude/skills/ship/size-review.md (dotclaude); you apply what it returns and measure again.
 
 {NO_SHRINK}
 

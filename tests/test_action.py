@@ -79,7 +79,7 @@ class Action(RepoCase):
         proc = self.run_action(git(self.repo, "rev-parse", "HEAD").strip())
 
         self.assertEqual(proc.returncode, 2)
-        self.assertIn("do not set ref: on the actions/checkout step", proc.stdout)
+        self.assertIn("check out with fetch-depth: 0 and without ref:", proc.stdout)
 
 
 if __name__ == "__main__":

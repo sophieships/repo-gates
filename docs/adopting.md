@@ -127,7 +127,7 @@ Add the action to the workflow that produces the repo's aggregate required check
   HTTP 403 for that reason: its job had no `permissions:` block, so the token had no
   `issues` or `pull-requests` scope, and it fetched `/issues/945/labels`. repo-gates
   reads pull-request labels and closing issues through GraphQL and needs both.
-- `fetch-depth: 0`: the gates need the merge base of the base and head SHAs.
+- `fetch-depth: 0`: the gates measure the merge commit against its first parent, and need both parents of that commit.
 - Leave `ref:` off the checkout step. On a pull request, actions/checkout checks out
   GitHub's merge commit of main and the pull request, and the action measures that
   commit; it fails when `HEAD` is anything else.

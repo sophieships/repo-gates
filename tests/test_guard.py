@@ -90,6 +90,17 @@ class Guard(RepoCase):
         self.assertEqual(result.code, 1)
         self.assertIn("file limit raised: app/a.py 26,000 -> 35,000 bytes", result.out)
 
+    def test_a_failed_label_lookup_is_an_error(self):
+        self.adopted("[size]\nblock = 1200\n")
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[size]\nblock = 1500\n')
+        self.commit()
+        github = FakeGitHub(api_error="HTTP 403: Resource not accessible by integration")
+
+        result = self.cli("guard", "--base", "main", "--pr", "5", github=github)
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("gh api graphql failed: HTTP 403: Resource not accessible by integration", result.err)
+
     def test_a_mismatched_pin_is_refused_even_with_the_label(self):
         self.adopted()
         self.write(".github/workflows/ci.yml", workflow(PIN_B))

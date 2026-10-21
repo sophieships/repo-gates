@@ -141,6 +141,17 @@ def approval(new: int, pr: github.PullRequest | None, issues: list[github.Issue]
     return False, notes
 
 
+def approvers(pr_number: int | None, issue_number: int | None) -> tuple[github.PullRequest | None, list[github.Issue]]:
+    """Read the pull request and the issues whose labels may approve the size."""
+    if pr_number is None and issue_number is None:
+        pr_number = github.current_branch_pr()
+    pr = github.pull_request(pr_number) if pr_number is not None else None
+    issues = list(pr.closing_issues) if pr else []
+    if issue_number is not None and all(i.number != issue_number for i in issues):
+        issues.append(github.issue(issue_number))
+    return pr, issues
+
+
 def run(base: str, head: str, config: Config, pr_number: int | None, issue_number: int | None) -> int:
     result = measure(gitio.merge_base(base, head), head)
     print(result.line(config))
@@ -151,13 +162,13 @@ def run(base: str, head: str, config: Config, pr_number: int | None, issue_numbe
     if result.new <= config.block:
         return 0
 
-    if pr_number is None and issue_number is None:
-        pr_number = github.current_branch_pr()
-    pr = github.pull_request(pr_number) if pr_number is not None else None
-    issues = list(pr.closing_issues) if pr else []
-    if issue_number is not None and all(i.number != issue_number for i in issues):
-        issues.append(github.issue(issue_number))
-    approved, notes = approval(result.new, pr, issues)
+    try:
+        approved, notes = approval(result.new, *approvers(pr_number, issue_number))
+    except gitio.GateError as exc:
+        # In a notice-only week a missing token scope must not block; report it and pass.
+        if not config.notice_only:
+            raise
+        approved, notes = False, [f"Could not look up approval: {exc}"]
     print()
     print("\n".join(notes))
     if approved:

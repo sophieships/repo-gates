@@ -42,8 +42,9 @@ allowance_max = 37000
 
 - A repo adopting the gates for the first time (portfolio-platform, GitGraph,
   sappho-workspace, berkeley-scene) adds `notice_only = true` under `[size]` for its
-  first week. Over-the-block results are then printed without failing, so a wrong path
-  class shows before it blocks anyone. A follow-up pull request a week later deletes
+  first week. Over-the-block results are then printed without failing, also when the
+  approval lookup fails (a missing token scope, for example), so a wrong path class or
+  permission shows before it blocks anyone. A follow-up pull request a week later deletes
   the line; that tightens, so it needs no label.
 - Allowances and ceilings, when the repo has them, go in `[file_size.allowances]` and
   `[file_size.ceilings]`, one `"path" = bytes` per line. fermplot's are in

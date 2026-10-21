@@ -270,6 +270,31 @@ class Approval(RepoCase):
         self.assertEqual(result.code, 1)
         self.assertIn("pass --pr N, or --issue N", result.out)
 
+    def test_a_failed_approval_lookup_passes_under_notice_only(self):
+        with self.on_main():
+            self.write(".repo-gates.toml", "[size]\ncheckpoint = 5\nblock = 10\nnotice_only = true\n")
+        self.over_block(11)
+        github = FakeGitHub(api_error="HTTP 403: Resource not accessible by integration")
+
+        result = self.size("--pr", "7", github=github)
+
+        self.assertEqual(result.code, 0)
+        self.assertIn("Could not look up approval: gh api graphql failed: HTTP 403: "
+                      "Resource not accessible by integration", result.out)
+        self.assertIn("Over the block without approval", result.out)
+        self.assertIn("size.notice_only is true in .repo-gates.toml, so this run passes.", result.out)
+
+    def test_a_failed_approval_lookup_is_an_error_outside_notice_only(self):
+        with self.on_main():
+            self.write(".repo-gates.toml", "[size]\ncheckpoint = 5\nblock = 10\n")
+        self.over_block(11)
+        github = FakeGitHub(api_error="HTTP 403: Resource not accessible by integration")
+
+        result = self.size("--pr", "7", github=github)
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("gh api graphql failed: HTTP 403: Resource not accessible by integration", result.err)
+
     def test_the_api_is_not_called_under_the_block(self):
         self.over_block(1200)
         github = FakeGitHub()

@@ -37,12 +37,14 @@ class FakeGitHub:
 
     prs: {number: {"labels": [...], "closing": [issue numbers]}}
     issues: {number: {"labels": [...], "body": "..."}}
+    api_error: when set, `gh api graphql` fails with this message, as gh does on HTTP 403
     """
 
-    def __init__(self, prs=None, issues=None, branch_pr=None):
+    def __init__(self, prs=None, issues=None, branch_pr=None, api_error=None):
         self.prs = prs or {}
         self.issues = issues or {}
         self.branch_pr = branch_pr
+        self.api_error = api_error
         self.calls: list[tuple[str, ...]] = []
 
     def _issue(self, number):
@@ -56,6 +58,8 @@ class FakeGitHub:
             if self.branch_pr is None:
                 raise GateError("no pull requests found for branch")
             return f"{self.branch_pr}\n"
+        if self.api_error is not None:
+            raise GateError(f"gh api graphql failed: {self.api_error}")
         fields = dict(a.split("=", 1) for a in args if "=" in a and not a.startswith("query="))
         query = next(a for a in args if a.startswith("query="))
         number = int(fields["number"])

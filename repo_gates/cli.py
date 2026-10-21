@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import config, gitio, size
+from . import config, file_size, gitio, size
 from .gitio import GateError
 
 
@@ -21,10 +21,21 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--head", default="HEAD")
     s.add_argument("--pr", type=int, help="pull request whose labels and closing issues may approve the size")
     s.add_argument("--issue", type=int, help="issue whose size-ok label and size estimate may approve the size")
+
+    f = sub.add_parser("file-size", help="refuse files over the size cap")
+    mode = f.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--staged", action="store_true", help="check the index against HEAD (pre-commit hook)")
+    mode.add_argument("--range", nargs=2, metavar=("BASE", "HEAD"), help="check merge-base(BASE, HEAD)..HEAD")
     return p
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.command == "file-size":
+        if args.staged:
+            before = "HEAD" if gitio.has_head() else gitio.EMPTY_TREE
+            return file_size.run(before, None, config.load(None))
+        base, head = (gitio.resolve(r) for r in args.range)
+        return file_size.run(gitio.merge_base(base, head), head, config.load(head))
     base, head = gitio.resolve(args.base), gitio.resolve(args.head)
     return size.run(base, head, config.load(head), args.pr, args.issue)
 

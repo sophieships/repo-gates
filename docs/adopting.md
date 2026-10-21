@@ -127,6 +127,9 @@ Add the action to the workflow that produces the repo's aggregate required check
   `issues` or `pull-requests` scope, and it fetched `/issues/945/labels`. repo-gates
   reads pull-request labels and closing issues through GraphQL and needs both.
 - `fetch-depth: 0`: the gates need the merge base of the base and head SHAs.
+- Leave `ref:` off the checkout step. On a pull request, actions/checkout checks out
+  GitHub's merge commit of main and the pull request, and the action measures that
+  commit; it fails when `HEAD` is anything else.
 - The step runs guard, file-size and size, in that order, and fails if any failed.
 - Instead of a new job, the step may go in an existing job that runs on pull requests
   (fermplot: `detect-changes`, after its checkout). Give that job the three permissions
@@ -198,6 +201,10 @@ gates: ## Guard, file-size cap and PR size against BASE_REF
 	$(REPO_GATES) file-size --range $(BASE_REF) HEAD
 	$(REPO_GATES) size --base $(BASE_REF)
 ```
+
+A local run measures the branch against its merge base with `BASE_REF`, so on a branch
+behind main it uses the branch's limits; CI measures the merge with main and applies
+main's.
 
 Add `gates` to the repo's verify target (vocal-analyzer: `verify:`; fermplot: the
 target its AGENTS.md names as the local gate). Over the block, `size` looks up the

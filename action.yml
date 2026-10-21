@@ -16,7 +16,6 @@ runs:
         # repo_gates package in the pull request cannot replace this one.
         PYTHONPATH: ${{ github.action_path }}
         EVENT_NAME: ${{ github.event_name }}
-        BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: |
@@ -28,13 +27,23 @@ runs:
           echo "::error::repo-gates needs python3 3.11 or newer; this runner has $(python3 --version 2>&1)."
           exit 2
         fi
+        # Measure GitHub's test merge commit (refs/pull/N/merge), which actions/checkout
+        # checks out on pull_request events: main merged with the pull request, the limits
+        # and workflow that would land. Its first parent is main.
+        if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -ne 3 ] \
+            || [ "$(git rev-parse HEAD^2)" != "$HEAD_SHA" ]; then
+          echo "::error::repo-gates measures the pull request's merge commit, but HEAD is not main merged with $HEAD_SHA; do not set ref: on the actions/checkout step."
+          exit 2
+        fi
+        base=$(git rev-parse HEAD^1)
+        head=$(git rev-parse HEAD)
         status=0
         echo "== repo-gates guard"
-        python3 -P -m repo_gates guard --base "$BASE_SHA" --head "$HEAD_SHA" --pr "$PR_NUMBER" || status=$?
+        python3 -P -m repo_gates guard --base "$base" --head "$head" --pr "$PR_NUMBER" || status=$?
         echo
         echo "== repo-gates file-size"
-        python3 -P -m repo_gates file-size --range "$BASE_SHA" "$HEAD_SHA" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
+        python3 -P -m repo_gates file-size --range "$base" "$head" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
         echo
         echo "== repo-gates size"
-        python3 -P -m repo_gates size --base "$BASE_SHA" --head "$HEAD_SHA" --pr "$PR_NUMBER" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
+        python3 -P -m repo_gates size --base "$base" --head "$head" --pr "$PR_NUMBER" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
         exit "$status"

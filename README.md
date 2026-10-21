@@ -165,8 +165,12 @@ A missing file or key takes the default shown. An unknown key is an error.
 `action.yml` runs all three commands in one step (guard, then file-size, then size),
 prints each result, and fails if any failed. It runs `python3 -P -m repo_gates` from the
 action's own checkout (`-P` keeps a `repo_gates` package in the pull request off the
-import path), reads the pull request's base and head SHAs and number from the
-event, and does nothing on other events. It works on GitHub-hosted `ubuntu-latest` and
+import path) and does nothing on events other than pull requests. It measures the merge
+commit actions/checkout checks out for a pull request (`refs/pull/N/merge`): base
+`HEAD^1`, head `HEAD`. The limits, attributes and workflow it reads are therefore main
+merged with the pull request, so a limit main tightened after the branch point applies,
+and a change main made is not counted as the pull request's. It fails if `HEAD` is not
+a merge whose second parent is the pull request's head commit. It works on GitHub-hosted `ubuntu-latest` and
 on the self-hosted runners; both have python3 3.11 or newer and gh. The caller checks
 out with `fetch-depth: 0` and grants `contents: read`, `pull-requests: read` and
 `issues: read`. See [docs/adopting.md](docs/adopting.md).

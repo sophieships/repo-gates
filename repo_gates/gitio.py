@@ -1,0 +1,104 @@
+"""Git calls shared by the gates. Every command runs in the current directory."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+# Attributes the gates read. size-class is ours; the rest are git's and GitHub Linguist's.
+ATTRIBUTES = ("size-class", "binary", "diff", "linguist-generated", "linguist-vendored", "size-cap")
+
+
+class GateError(Exception):
+    """A usage or environment problem: the gate could not run. The CLI exits 2."""
+
+
+def git(*args: str, env: dict[str, str] | None = None, input: bytes | None = None) -> bytes:
+    """Run git and return stdout; a non-zero exit raises GateError with git's message."""
+    proc = subprocess.run(
+        ["git", *args],
+        capture_output=True,
+        input=input,
+        env={**os.environ, **env} if env else None,
+    )
+    if proc.returncode:
+        message = proc.stderr.decode(errors="replace").strip()
+        raise GateError(f"git {' '.join(args[:3])} failed: {message}")
+    return proc.stdout
+
+
+def git_version() -> tuple[int, int]:
+    """Return git's (major, minor) version, from `git version 2.43.0` or `git version 2.50.1 (Apple Git-155)`."""
+    major, minor = text("version").split()[2].split(".")[:2]
+    return int(major), int(minor)
+
+
+def text(*args: str) -> str:
+    return git(*args).decode(errors="replace")
+
+
+def resolve(rev: str) -> str:
+    proc = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{rev}^{{commit}}"], capture_output=True, text=True)
+    if proc.returncode:
+        raise GateError(f"{rev} is not a commit here; fetch it (in CI, check out with fetch-depth: 0)")
+    return proc.stdout.strip()
+
+
+def merge_base(base: str, head: str) -> str:
+    proc = subprocess.run(["git", "merge-base", base, head], capture_output=True, text=True)
+    if proc.returncode:
+        raise GateError(f"no merge base for {base[:12]} and {head[:12]}; the history is shallow or unrelated "
+                        "(in CI, check out with fetch-depth: 0)")
+    return proc.stdout.strip()
+
+
+def has_head() -> bool:
+    return subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], capture_output=True).returncode == 0
+
+
+def read_file(rev: str | None, path: str) -> bytes | None:
+    """Return a file's bytes at rev, or in the index when rev is None; None if absent."""
+    spec = f":{path}" if rev is None else f"{rev}:{path}"
+    proc = subprocess.run(["git", "cat-file", "blob", spec], capture_output=True)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def blob_size(rev: str | None, path: str) -> int | None:
+    spec = f":{path}" if rev is None else f"{rev}:{path}"
+    proc = subprocess.run(["git", "cat-file", "-s", spec], capture_output=True, text=True)
+    return int(proc.stdout) if proc.returncode == 0 else None
+
+
+def list_files(rev: str) -> list[str]:
+    return [p for p in text("ls-tree", "-r", "-z", "--name-only", rev).split("\0") if p]
+
+
+def attributes(paths: list[str], rev: str | None) -> dict[str, dict[str, str]]:
+    """Return {path: {attribute: value}} for ATTRIBUTES as the tree at rev defines them.
+
+    rev None reads the index (the pre-commit hook). For a commit, the tree is loaded into
+    a throwaway index and read with --cached, which gives the same answer as
+    `check-attr --source` and also works on git older than 2.40. Values are git's:
+    "set", "unset", "unspecified" or the assigned string.
+    """
+    if not paths:
+        return {}
+    # core.attributesFile is set outside the repository, so it is ignored here as in the diff.
+    args = ["-c", f"core.attributesFile={os.devnull}", "check-attr", "-z", "--stdin", "--cached", *ATTRIBUTES]
+    stdin = "\0".join(paths).encode(errors="surrogateescape") + b"\0"
+    if rev is None:
+        out = git(*args, input=stdin)
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
+            git("read-tree", rev, env=env)
+            out = git(*args, env=env, input=stdin)
+    fields = out.decode(errors="surrogateescape").split("\0")
+    result: dict[str, dict[str, str]] = {p: {} for p in paths}
+    for i in range(0, len(fields) - 2, 3):
+        path, attr, value = fields[i], fields[i + 1], fields[i + 2]
+        result.setdefault(path, {})[attr] = value
+    return result

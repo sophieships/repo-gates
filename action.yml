@@ -1,0 +1,49 @@
+name: repo-gates
+description: Run the config guard, the file-size cap and the PR-size gate on a pull request.
+inputs:
+  token:
+    description: Token gh uses to read labels and closing issues. The job needs contents, pull-requests and issues read.
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - name: Guard, file-size cap and PR-size gate
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        # -P keeps the working directory (the pull request's checkout) off sys.path, so a
+        # repo_gates package in the pull request cannot replace this one.
+        PYTHONPATH: ${{ github.action_path }}
+        EVENT_NAME: ${{ github.event_name }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        if [ -z "$PR_NUMBER" ]; then
+          echo "::notice::repo-gates checks pull requests; nothing to check on a $EVENT_NAME event."
+          exit 0
+        fi
+        if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+          echo "::error::repo-gates needs python3 3.11 or newer; this runner has $(python3 --version 2>&1)."
+          exit 2
+        fi
+        # Measure GitHub's test merge commit (refs/pull/N/merge), which actions/checkout
+        # checks out on pull_request events: main merged with the pull request, the limits
+        # and workflow that would land. Its first parent is main.
+        if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -ne 3 ] \
+            || [ "$(git rev-parse HEAD^2)" != "$HEAD_SHA" ]; then
+          echo "::error::repo-gates measures the pull request's merge commit, but HEAD is not main merged with $HEAD_SHA; check out with fetch-depth: 0 and without ref:."
+          exit 2
+        fi
+        base=$(git rev-parse HEAD^1)
+        head=$(git rev-parse HEAD)
+        status=0
+        echo "== repo-gates guard"
+        python3 -P -m repo_gates guard --base "$base" --head "$head" --pr "$PR_NUMBER" || status=$?
+        echo
+        echo "== repo-gates file-size"
+        python3 -P -m repo_gates file-size --range "$base" "$head" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
+        echo
+        echo "== repo-gates size"
+        python3 -P -m repo_gates size --base "$base" --head "$head" --pr "$PR_NUMBER" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
+        exit "$status"

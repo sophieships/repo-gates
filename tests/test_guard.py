@@ -90,6 +90,29 @@ class Guard(RepoCase):
         self.assertEqual(result.code, 1)
         self.assertIn("file limit raised: app/a.py 26,000 -> 35,000 bytes", result.out)
 
+    def test_deleting_the_ceiling_of_a_file_over_the_cap_is_refused(self):
+        # Without its ceiling an over-cap file is held only to its old size, which is looser.
+        self.adopted('[file_size.ceilings]\n"app/a.py" = 25000\n')
+        self.write("app/a.py", "x" * 25_500)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("file limit removed: app/a.py is 25,500 bytes, over the cap", result.out)
+
+    def test_deleting_the_ceiling_of_a_file_under_the_cap_passes(self):
+        self.adopted('[file_size.ceilings]\n"app/a.py" = 25000\n')
+        self.write("app/a.py", "x" * 19_000)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
     def test_a_failed_label_lookup_is_an_error(self):
         self.adopted("[size]\nblock = 1200\n")
         self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[size]\nblock = 1500\n')

@@ -208,6 +208,11 @@ def pin_errors(new: Config, steps: list[tuple[str, str, str]]) -> list[str]:
 def loosenings(old: Config, new: Config, merge_base: str, head: str,
                old_steps: list, new_steps: list) -> list[str]:
     found = config_loosenings(old, new)
+    # Without an allowance or ceiling, an over-cap file is held only to its old size.
+    for path in sorted(file_size.limits(old).keys() - file_size.limits(new).keys()):
+        size = gitio.blob_size(head, path)
+        if size is not None and size > new.cap:
+            found.append(f"file limit removed: {path} is {size:,} bytes, over the cap")
     found += [f".gitattributes rule added: {rule}" for rule in sorted(attribute_rules(head) - attribute_rules(merge_base))]
     found += path_class_changes(merge_base, head)
     if new.version != old.version:

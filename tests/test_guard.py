@@ -442,6 +442,32 @@ class MetricsGuard(RepoCase):
         self.assertIn("metric definition added for a baselined key: backend.vulture_findings", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
+    def adopting_with_a_baseline_on_main(self, head_baseline: str) -> None:
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+            self.write(".github/workflows/ci.yml", workflow(PIN_A))
+            self.write("scripts/metrics-baseline.json", baseline())
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}')
+        self.write("scripts/metrics-baseline.json", head_baseline)
+        self.commit()
+
+    def test_a_pr_adding_metrics_cannot_change_a_baseline_main_already_has(self):
+        self.adopting_with_a_baseline_on_main(baseline(over_cap=999, knip=50))
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("scripts/metrics-baseline.json changed in the pull request that adds [metrics]", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_pr_adding_metrics_with_the_baseline_unchanged_passes(self):
+        self.adopting_with_a_baseline_on_main(baseline())
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
     def test_removing_an_ignore_list_file_needs_ratchet_loosen(self):
         self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n', "")
         self.remove("vulture_whitelist.py")

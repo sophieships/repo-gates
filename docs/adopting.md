@@ -409,13 +409,18 @@ without `ratchet-loosen`.
    in that pull request.
 
 The adoption pull request adds `[metrics]` to the config; adding a metric is not a
-loosening, so it needs no label. Changing or removing a metric's definition later, or
+loosening, so it needs no label. If the repo already has a file at the `baseline` path,
+the adoption pull request must leave it byte-identical: with no `[metrics]` on the base
+branch there is no direction to judge a changed value by, so any change needs the
+label. Changing or removing a metric's definition later, or
 moving a value away from its target, or adding or changing a line in an ignore list's
 file, needs `ratchet-loosen`. Deleting entries, blanks or comments from a `lines` list
 does not; any edit to a `json` ignore list (`knip.json`) or a `pattern` list does.
 
-fermplot moves to it by putting its metric set (backend `cwd = "backend"` and
-`package = "app"`, `node_bin = "frontend/node_modules/.bin"`, its four ignore lists as
-`lines`, `json` and `pattern` kinds) in `.repo-gates.toml`, keeping its baseline file,
-and deleting `scripts/metrics_ratchet.py`, `scripts/ratchet_guard.py` and the
-"Metrics baseline guard" step.
+fermplot moves to it in two pull requests. The first puts its metric set (backend
+`cwd = "backend"` and `package = "app"`, `node_bin = "frontend/node_modules/.bin"`, its
+four ignore lists as `lines`, `json` and `pattern` kinds) in `.repo-gates.toml` and
+keeps its baseline file unchanged, while its "Metrics baseline guard" step still runs.
+The second, once the first has merged and `repo-gates guard` judges the baseline by the
+base branch's `[metrics]`, deletes `scripts/metrics_ratchet.py`,
+`scripts/ratchet_guard.py` and that step.

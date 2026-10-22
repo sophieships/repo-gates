@@ -187,12 +187,13 @@ The guard refuses, without `ratchet-loosen`, a baseline value moved away from it
 target (judged by the merge base's direction) or dropped, a split group changed or
 dropped, an ignore list grown, an ignore list's file removed or given an added or
 changed line, and a change to or removal of a metric, an ignore list, `baseline`,
-`node_bin` or the `[metrics]` table. A count read from text cannot tell a reformat (two
-entries joined on one line) or a broader rule from a removal, so an edit to a `lines` or
-`pattern` list passes only when its diff deletes lines and the file's entry count does
-not rise. Deleting a line of a `json` file can widen what it ignores, so any edit to one
-needs the label.
-Adding a metric or an ignore list passes.
+`node_bin` or the `[metrics]` table. Defining a metric that the merge base's baseline
+already holds also needs the label, because the definition sets the direction `check`
+uses. An edit to a `lines` list passes only when it deletes lines (entries, blanks or
+comments) and leaves the rest in order. A `json` or `pattern` file can hold rules beside
+its counted entries, such as a scoping key or a forbidden module, and deleting one widens
+what it ignores, so any edit to one needs the label.
+Adding a metric that the baseline does not hold, or an ignore list, passes.
 
 ## Config: `.repo-gates.toml`
 

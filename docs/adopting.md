@@ -411,8 +411,8 @@ without `ratchet-loosen`.
 The adoption pull request adds `[metrics]` to the config; adding a metric is not a
 loosening, so it needs no label. Changing or removing a metric's definition later, or
 moving a value away from its target, or adding or changing a line in an ignore list's
-file, needs `ratchet-loosen`. Deleting entries from a `lines` or `pattern` list does
-not; any edit to a `json` ignore list (`knip.json`) does.
+file, needs `ratchet-loosen`. Deleting entries, blanks or comments from a `lines` list
+does not; any edit to a `json` ignore list (`knip.json`) or a `pattern` list does.
 
 fermplot moves to it by putting its metric set (backend `cwd = "backend"` and
 `package = "app"`, `node_bin = "frontend/node_modules/.bin"`, its four ignore lists as

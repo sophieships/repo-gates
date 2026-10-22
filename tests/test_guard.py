@@ -462,7 +462,26 @@ class MetricsGuard(RepoCase):
         refused = self.guard()
 
         self.assertEqual(refused.code, 1)
-        self.assertIn("scripts/metrics-baseline.json is not a regular file at head (mode 120000)", refused.out)
+        self.assertIn("scripts/metrics-baseline.json is not a regular file at head: "
+                      "scripts/metrics-baseline.json has mode 120000", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_baseline_behind_a_symlinked_directory_needs_ratchet_loosen(self):
+        # git has no blob at scripts/metrics-baseline.json, at the merge base or at head,
+        # while check follows scripts to elsewhere/metrics-baseline.json.
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}')
+            self.write(".github/workflows/ci.yml", workflow(PIN_A))
+            self.write("elsewhere/metrics-baseline.json", baseline())
+            os.symlink("elsewhere", os.path.join(self.repo, "scripts"))
+        self.write("elsewhere/metrics-baseline.json", baseline(over_cap=999))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("scripts/metrics-baseline.json is not a regular file at head: scripts has mode 120000",
+                      refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
     def test_an_ignore_list_kept_behind_a_symlink_needs_ratchet_loosen(self):
@@ -477,7 +496,7 @@ class MetricsGuard(RepoCase):
         refused = self.guard()
 
         self.assertEqual(refused.code, 1)
-        self.assertIn("vulture_whitelist.py is not a regular file at head (mode 120000)", refused.out)
+        self.assertIn("vulture_whitelist.py is not a regular file at head: vulture_whitelist.py has mode 120000", refused.out)
 
     def test_moving_the_baseline_or_changing_node_bin_needs_ratchet_loosen(self):
         self.adopted_metrics()

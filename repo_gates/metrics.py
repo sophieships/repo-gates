@@ -377,9 +377,9 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
         found += _ignore_file_loosenings(name, il, merge_base, head)
     files = {new.metrics.baseline} | {il.options["file"] for il in new.metrics.ignore_lists.values()}
     for path in sorted(files | {il.options["file"] for il in old.metrics.ignore_lists.values()}):
-        mode = gitio.mode(head, path)
-        if mode not in (None, "100644", "100755"):
-            found.append(f"{path} is not a regular file at head (mode {mode})")
+        link = _link_at(head, path)
+        if link:
+            found.append(f"{path} is not a regular file at head: {link}")
     base = _baseline_at(merge_base, old.metrics.baseline)
     for name in sorted(new.metrics.metrics.keys() - old.metrics.metrics.keys()):
         if name in base.get("metrics", {}):
@@ -398,6 +398,21 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
             if after is None or after > value:
                 found.append(f"{section} {name}: {value} -> {after}")
     return found
+
+
+def _link_at(rev: str, path: str) -> str | None:
+    """Name the first part of path that is a symlink or a submodule at rev, or a leaf that
+    is not a regular file. A symlinked directory hides the path from git while check
+    follows it, so every prefix is read."""
+    parts = path.split("/")
+    for i in range(1, len(parts) + 1):
+        prefix = "/".join(parts[:i])
+        mode = gitio.mode(rev, prefix)
+        if mode is None:
+            return None
+        if mode in ("120000", "160000") or (i == len(parts) and mode not in ("100644", "100755")):
+            return f"{prefix} has mode {mode}"
+    return None
 
 
 def _ignore_file_loosenings(name: str, il: IgnoreList, merge_base: str, head: str) -> list[str]:

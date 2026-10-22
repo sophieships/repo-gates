@@ -12,9 +12,13 @@ A file at or under the cap passes. A file over it:
 A renamed file is compared with its size under its old name, or is new if its old
 path was skipped.
 
+In CI (--range) a changed file over the cap with a ceiling and no allowance also fails
+when the ceiling is more than 2 * HEADROOM above its size: a file that shrank must have
+its ceiling lowered in the same change, or it could grow back without review.
+
 Allowances and ceilings come from the change's own .repo-gates.toml; `repo-gates guard`
 refuses a pull request that adds or raises one. `repo-gates file-size --ceilings` lowers
-each ceiling to its file's size + 4,000 bytes (ceilings.py). Paths marked binary, -diff,
+each ceiling to its file's size + HEADROOM (ceilings.py). Paths marked binary, -diff,
 linguist-generated, linguist-vendored or -size-cap are skipped.
 """
 
@@ -26,6 +30,7 @@ from .messages import NO_SHRINK
 
 CAP = 20_000
 ALLOWANCE_MAX = 37_000
+HEADROOM = 4_000
 
 ADVICE = f"""
 Split each file before committing. {NO_SHRINK}
@@ -120,14 +125,43 @@ def failures(before: str, after: str | None, config: Config) -> list[tuple[str, 
     return found
 
 
+def stale_ceilings(before: str, after: str, config: Config) -> list[tuple[str, int, int]]:
+    """Return (path, size, ceiling) for each changed file over the cap whose ceiling, with
+    no allowance, is more than 2 * HEADROOM above its size."""
+    paths = [path for path, _ in changed_paths(before, after)
+             if path in config.ceilings and path not in config.allowances]
+    attrs = gitio.attributes(paths, after)
+    found = []
+    for path in paths:
+        size = gitio.blob_size(after, path)
+        ceiling = config.ceilings[path]
+        if (not is_skipped(attrs.get(path, {})) and size is not None and size > CAP
+                and ceiling > size + 2 * HEADROOM):
+            found.append((path, size, ceiling))
+    return found
+
+
 def run(before: str, after: str | None, config: Config) -> int:
+    """Check the change; after None is the index, and only CI (after a commit) checks
+    for stale ceilings, because `--ceilings` reads the committed files."""
     found = failures(before, after, config)
-    if not found:
+    stale = stale_ceilings(before, after, config) if after is not None else []
+    if not found and not stale:
         print(f"No changed file is over its limit (cap {CAP:,} bytes).")
         return 0
-    print(f"File size cap: {CAP:,} bytes, about {CAP // 37:,} lines.\n")
-    for path, size, why in found:
-        lines = (gitio.read_file(after, path) or b"").count(b"\n")
-        print(f"  {path}: {size:,} bytes, {lines:,} lines ({why})")
-    print(ADVICE)
+    if found:
+        print(f"File size cap: {CAP:,} bytes, about {CAP // 37:,} lines.\n")
+        for path, size, why in found:
+            lines = (gitio.read_file(after, path) or b"").count(b"\n")
+            print(f"  {path}: {size:,} bytes, {lines:,} lines ({why})")
+        print(ADVICE)
+    if stale:
+        if found:
+            print()
+        print(f"A ceiling more than {2 * HEADROOM:,} bytes above its file's size lets the file grow "
+              "back without review. Lower each in [file_size.ceilings]:\n")
+        for path, size, ceiling in stale:
+            print(f"  {path}: {size:,} bytes, ceiling {ceiling:,}; set it to {size + HEADROOM:,}")
+        print("\n`repo-gates file-size --ceilings` writes these values from the committed files. "
+              "Lowering a ceiling needs no label.")
     return 1

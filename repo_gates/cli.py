@@ -27,7 +27,7 @@ def parser() -> argparse.ArgumentParser:
     mode.add_argument("--range", nargs=2, metavar=("BASE", "HEAD"), help="check merge-base(BASE, HEAD)..HEAD")
     mode.add_argument("--ceilings", action="store_true",
                       help=f"rewrite [file_size.ceilings] in {config.PATH} from the files at HEAD: lower each "
-                           f"to size + {ceilings.HEADROOM:,}, drop those no longer over the cap")
+                           f"to size + {file_size.HEADROOM:,}, drop those no longer over the cap")
     f.add_argument("--init", action="store_true",
                    help="with --ceilings: also add a ceiling for every file over the cap without a limit")
 

@@ -1,8 +1,9 @@
 """`repo-gates file-size --ceilings`: rewrite [file_size.ceilings] from the files at HEAD.
 
-Each ceiling becomes min(ceiling, size + HEADROOM). A ceiling is dropped when its file is
-deleted, at or under the cap, or skipped by its attributes. With init, every other file
-over the cap that has neither an allowance nor a ceiling gets size + HEADROOM.
+Each ceiling becomes min(ceiling, size + HEADROOM), HEADROOM being file_size.HEADROOM. A
+ceiling is dropped when its file is deleted, at or under the cap, or skipped by its
+attributes. With init, every other file over the cap that has neither an allowance nor
+a ceiling gets size + HEADROOM.
 
 The table is written sorted by path, and the rest of .repo-gates.toml keeps its bytes.
 The table's entries run from the first `path = bytes` line after its header to the last
@@ -23,7 +24,6 @@ import tomllib
 from . import config, file_size, gitio, guard
 from .gitio import GateError
 
-HEADROOM = 4_000
 HEADER = re.compile(r'^\s*\[\s*"?file_size"?\s*\.\s*"?ceilings"?\s*\]\s*(#.*)?$')
 
 
@@ -32,11 +32,11 @@ def tightened(cfg: config.Config, init: bool) -> dict[str, int]:
     over = {path: n for path, n in gitio.blob_sizes("HEAD").items() if n > file_size.CAP}
     attrs = gitio.attributes(sorted(over), "HEAD")
     governed = {path: n for path, n in over.items() if not file_size.is_skipped(attrs.get(path, {}))}
-    ceilings = {path: min(n, governed[path] + HEADROOM) for path, n in cfg.ceilings.items() if path in governed}
+    ceilings = {path: min(n, governed[path] + file_size.HEADROOM) for path, n in cfg.ceilings.items() if path in governed}
     if init:
         for path, n in governed.items():
             if path not in cfg.allowances and path not in ceilings:
-                ceilings[path] = n + HEADROOM
+                ceilings[path] = n + file_size.HEADROOM
     return dict(sorted(ceilings.items()))
 
 

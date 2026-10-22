@@ -139,6 +139,41 @@ class FileSize(RepoCase):
         self.assertIn("app/legacy.py: 30,001 bytes, 1 lines (ceiling 10,000 bytes)", result.out)
         self.assertNotIn("app/same.py", result.out)
 
+    def test_a_file_that_shrank_far_below_its_ceiling_fails_in_ci_until_the_ceiling_is_lowered(self):
+        with self.on_main():
+            self.write_bytes("app/split.py", 48_000)
+            self.write(".repo-gates.toml", '[file_size.ceilings]\n"app/split.py" = 52000\n')
+        self.write_bytes("app/split.py", 30_000)
+        self.commit()
+
+        result = self.cap()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("app/split.py: 30,000 bytes, ceiling 52,000; set it to 34,000", result.out)
+        self.assertIn("`repo-gates file-size --ceilings` writes these values", result.out)
+        self.assertNotIn("Find the seam", result.out)
+
+        git(self.repo, "reset", "-q", "--soft", "main")
+        self.assertEqual(self.cap("--staged").code, 0)
+
+        self.write(".repo-gates.toml", '[file_size.ceilings]\n"app/split.py" = 34000\n')
+        self.commit()
+        self.assertEqual(self.cap().code, 0)
+
+    def test_the_hook_holds_a_staged_file_to_its_ceiling(self):
+        with self.on_main():
+            self.write_bytes("app/legacy.py", 30_000)
+            self.write(".repo-gates.toml", '[file_size.ceilings]\n"app/legacy.py" = 34000\n')
+        self.write_bytes("app/legacy.py", 34_000)
+        git(self.repo, "add", "app/legacy.py")
+        self.assertEqual(self.cap("--staged").code, 0)
+
+        self.write_bytes("app/legacy.py", 34_001)
+        git(self.repo, "add", "app/legacy.py")
+        result = self.cap("--staged")
+        self.assertEqual(result.code, 1)
+        self.assertIn("app/legacy.py: 34,001 bytes, 1 lines (ceiling 34,000 bytes)", result.out)
+
     def test_a_ceiling_does_not_pass_a_new_file_or_one_crossing_the_cap(self):
         with self.on_main():
             self.write_bytes("app/crossing.py", 19_000)

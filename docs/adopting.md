@@ -159,16 +159,14 @@ with:
 
 ```sh
 REPO_GATES_SHA=$(sed -n 's/^version *= *"\([0-9a-f]\{40\}\)".*/\1/p' "$(git rev-parse --show-toplevel)/.repo-gates.toml")
-uvx --from "git+https://github.com/sophieships/repo-gates@$REPO_GATES_SHA" repo-gates file-size --staged || exit 1
+REPO_GATES_PY=$(env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE uvx -q --from "git+https://github.com/sophieships/repo-gates@$REPO_GATES_SHA" python -c 'import sys; print(sys.executable)')
+"$REPO_GATES_PY" -m repo_gates file-size --staged || exit 1
 ```
 
-If the hook is only this check (fermplot), the whole file is:
-
-```sh
-#!/bin/sh
-REPO_GATES_SHA=$(sed -n 's/^version *= *"\([0-9a-f]\{40\}\)".*/\1/p' "$(git rev-parse --show-toplevel)/.repo-gates.toml")
-exec uvx --from "git+https://github.com/sophieships/repo-gates@$REPO_GATES_SHA" repo-gates file-size --staged
-```
+Git exports `GIT_DIR` and `GIT_INDEX_FILE` to hooks. uv fetches the pinned commit with
+git, and with `GIT_DIR` set it writes to the repository's config (`core.bare = true`)
+instead of its cache. So uv runs without them, and repo-gates then runs with them to
+read the index.
 
 The repo's existing `make hooks` target (`git config core.hooksPath .githooks`) stays.
 

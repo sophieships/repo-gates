@@ -84,6 +84,18 @@ def list_files(rev: str) -> list[str]:
     return [p for p in text("ls-tree", "-r", "-z", "--name-only", rev).split("\0") if p]
 
 
+def blob_sizes(rev: str) -> dict[str, int]:
+    """Return {path: bytes} for every file in the tree at rev; submodules are left out."""
+    sizes = {}
+    for entry in git("ls-tree", "-r", "-z", "--long", rev).decode(errors="surrogateescape").split("\0"):
+        if entry:
+            meta, path = entry.split("\t", 1)
+            _, kind, _, size = meta.split()
+            if kind == "blob":
+                sizes[path] = int(size)
+    return sizes
+
+
 def attributes(paths: list[str], rev: str | None) -> dict[str, dict[str, str]]:
     """Return {path: {attribute: value}} for ATTRIBUTES as the tree at rev defines them.
 

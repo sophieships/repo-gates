@@ -1,7 +1,7 @@
 # repo-gates
 
-Size gates shared by sophieships repos: one implementation of the PR-size gate, the
-file-size cap and a guard over their config. Each repo calls it from CI through the
+Gates shared by sophieships repos: one implementation of the PR-size gate, the
+file-size cap, the architecture-metrics ratchet and a guard over their config. Each repo calls it from CI through the
 composite action in this repository and from its local hooks through `uvx`. The design
 is in `/Users/sophie/agents/fleet/2026-10-21-pr-size-limit/plan.md`; how a repo adopts
 it is in [docs/adopting.md](docs/adopting.md).
@@ -137,6 +137,50 @@ catches the honest edits; review catches the rest.
 
 Only Sophie applies `size-ok` and `ratchet-loosen`.
 
+## `repo-gates metrics`: architecture metrics never regress
+
+```
+repo-gates metrics measure [--out FILE]   # print or write the current metrics as JSON
+repo-gates metrics check                  # fail when a metric is worse than the baseline
+repo-gates metrics tighten                # move the baseline to every metric that improved
+repo-gates metrics record KEY=VALUE ...   # store a metric measured outside CI
+```
+
+A repo declares its metrics under `[metrics]` in `.repo-gates.toml` and commits a
+baseline JSON file. `check` fails when a metric moved away from its target compared with
+the baseline, when a metric in the baseline was not measured, when an ignore list has
+more entries, or when a split group's co-change share rose. `tighten` rewrites the
+baseline with every value that improved and leaves the rest. `record` stores a recorded
+metric (a mutation score) and refuses a value worse than the baseline. The commands run
+from the repository root and read the working tree's config.
+
+Each metric names a tool. repo-gates runs it from the repository's environment and
+installs none of them: Python tools with `uv run --no-sync python` in the metric's
+`cwd`, Node tools from `node_bin` (default `node_modules/.bin`).
+
+| `tool` | Counts | Keys (required, then optional) |
+|---|---|---|
+| `grimp` | import cycles (`count = "cycles"`) or modules in them (`"modules"`) in a Python package | `package`, `count`; `cwd` |
+| `vulture` | findings | `paths`; `cwd`, `min_confidence` (60), `whitelist` |
+| `jscpd` | duplicated tokens (strict mode, 50 tokens, 5 lines) | `paths`, `format`; `cwd`, `ignore`, `percent` (a detail key for the percentage) |
+| `madge` | circular import chains | `root`; `cwd`, `extensions` (`ts,tsx`), `ts_config` |
+| `knip` | unused files plus every issue entry | `cwd` |
+| `over_cap` | tracked files over the file-size cap that the cap does not skip | none |
+| `recorded` | a value stored with `record`, never measured | none |
+
+Every metric also takes `direction` (`lower`, the default, or `higher`) and `target`.
+An ignore list is counted by `kind`: `lines` (non-blank lines not starting with `#`),
+`json` (the entries under `keys`) or `pattern` (matches of a multiline regex), always
+from `file`; a missing file counts 0. Split groups live in the baseline's
+`split_groups` (`name: [paths]`); each one's coupling is the share of the last 400
+non-merge commits touching the group that touch more than one of its files.
+
+The guard refuses, without `ratchet-loosen`, a baseline value moved away from its
+target (judged by the merge base's direction) or dropped, a split group changed or
+dropped, an ignore list grown, and a change to or removal of a metric, an ignore list,
+`baseline`, `node_bin` or the `[metrics]` table. Adding a metric or an ignore list
+passes.
+
 ## Config: `.repo-gates.toml`
 
 ```toml
@@ -147,6 +191,22 @@ notice_only = false   # true: report a block without failing, for a repo's first
 
 [file_size.allowances]
 "backend/app/models/core.py" = 30000
+
+[metrics]                 # optional: the metrics ratchet, see above
+baseline = "scripts/metrics-baseline.json"
+node_bin = "node_modules/.bin"
+
+[metrics.metric."backend.import_cycles"]
+tool = "grimp"
+package = "app"
+count = "cycles"
+cwd = "backend"
+target = 0
+
+[metrics.ignore_list.knip_ignores]
+kind = "json"
+file = "knip.json"
+keys = ["ignore", "ignoreDependencies"]
 ```
 
 A missing file or key takes the default shown. An unknown key is an error. The
@@ -156,7 +216,7 @@ change to one reaches each repo when it moves its pin.
 
 ## CI: the composite action
 
-`action.yml` runs all three commands in one step (guard, then file-size, then size),
+`action.yml` runs guard, file-size and size in one step (guard, then file-size, then size),
 prints each result, and fails if any failed. It runs `python3 -P -m repo_gates` from the
 action's own checkout (`-P` keeps a `repo_gates` package in the pull request off the
 import path) and does nothing on events other than pull requests. It measures the merge

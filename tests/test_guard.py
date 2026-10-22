@@ -95,6 +95,18 @@ class Guard(RepoCase):
         self.assertEqual(result.code, 0)
         self.assertEqual(result.out, "The gates did not loosen.\n")
 
+    def test_a_base_config_this_version_cannot_read_is_an_error_even_with_the_label(self):
+        self.adopted("[size]\nblock = 1200\n")
+        self.write(".repo-gates.toml", f'version = "{PIN_B}"\n')
+        self.write(".github/workflows/ci.yml", workflow(PIN_B))
+        self.commit()
+
+        result = self.guard(["ratchet-loosen"])
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("[size]: unknown key block;", result.err)
+        self.assertIn("in a pull request of its own under the current pin", result.err)
+
     def test_a_failed_label_lookup_is_an_error(self):
         self.adopted()
         self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[size]\nnotice_only = true\n')

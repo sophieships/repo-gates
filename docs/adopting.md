@@ -118,7 +118,9 @@ Add the action to the workflow that produces the repo's aggregate required check
   `if: steps.live.outputs.active == 'true' && github.event_name == 'pull_request'`).
 - Use the same `<sha>` as `version` in `.repo-gates.toml`. Upgrading repo-gates later
   means changing both in one pull request, and that pull request needs Sophie's
-  `ratchet-loosen` label: the guard treats any pin change as new rule code.
+  `ratchet-loosen` label: the guard treats any pin change as new rule code. The new
+  version's guard also parses main's config, so first delete any key it no longer
+  accepts, in a pull request of its own under the current pin.
 - Do not add `if:`, `continue-on-error:` or anything else inside the repo-gates step
   after adoption; the guard refuses any edit inside that step without `ratchet-loosen`.
   Settle the step's final form in the adoption pull request.
@@ -203,8 +205,7 @@ open the draft pull request on the first push so that lookup has something to fi
 
 fermplot only: its metrics ratchet stays. `scripts/metrics_ratchet.py` counts
 `repo.over_cap_files` with its own skip list; add `size-cap` to it, so the metric counts
-the files the cap checks. `scripts/ratchet_guard.py` guards only
-`scripts/metrics-baseline.json`; `repo-gates guard` covers `.repo-gates.toml`.
+the files the cap checks.
 
 ## 7. Labels and the adoption pull request
 

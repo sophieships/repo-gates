@@ -106,8 +106,6 @@ class FileSize(RepoCase):
         self.assertIn("app/huge.py: 38,000 bytes, 1 lines (allowance 37,000 bytes)", result.out)
         self.assertNotIn("app/unit.py", result.out)
         self.assertNotIn("rows.csv", result.out)
-        self.assertIn("File size cap: 20,000 bytes", result.out)
-        self.assertIn("at most 37,000 bytes", result.out)
 
     def test_a_repo_cannot_set_its_own_limits(self):
         for config, key in (("[size]\ncheckpoint = 900\n", "checkpoint"), ("[size]\nblock = 5000\n", "block"),

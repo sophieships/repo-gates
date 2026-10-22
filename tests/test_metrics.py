@@ -276,6 +276,31 @@ class Commands(RepoCase):
         self.assertIn("ignore list vulture_whitelist: backend/vulture_whitelist.py is missing, but the baseline "
                       "counts 2 entries", result.err)
 
+    def test_a_symlinked_baseline_or_ignore_list_is_an_error(self):
+        # The guard judges what git stores at the path; a link would point check elsewhere.
+        self.write("real/metrics-baseline.json", '{"metrics": {"repo.over_cap_files": 999}}\n')
+        self.write("real/vulture_whitelist.py", "_.legacy\n")
+        self.write("scripts/metrics-baseline.json", "{}\n")
+        for link, target, named in (("backend/vulture_whitelist.py", "../real/vulture_whitelist.py",
+                                     "backend/vulture_whitelist.py: backend/vulture_whitelist.py is a symlink"),
+                                    ("scripts/metrics-baseline.json", "../real/metrics-baseline.json",
+                                     "scripts/metrics-baseline.json: scripts/metrics-baseline.json is a symlink"),
+                                    ("scripts", "real", "scripts/metrics-baseline.json: scripts is a symlink")):
+            with self.subTest(link=link):
+                path = os.path.join(self.repo, link)
+                if os.path.isdir(path):
+                    os.rmdir(path)
+                else:
+                    os.remove(path)
+                os.symlink(target, path)
+                try:
+                    result = self.cli("metrics", "check")
+                finally:
+                    os.remove(path)
+
+                self.assertEqual(result.code, 2)
+                self.assertIn(named, result.err)
+
     def test_a_json_ignore_list_that_does_not_parse_is_an_error(self):
         self.write("knip.json", '{"ignore": ["a.ts",')
 

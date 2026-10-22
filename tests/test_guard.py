@@ -1,6 +1,7 @@
 """repo-gates guard on throwaway repositories."""
 
 import json
+import os
 import unittest
 
 from tests.helpers import FakeGitHub, RepoCase
@@ -448,6 +449,35 @@ class MetricsGuard(RepoCase):
         self.assertEqual(refused.code, 1)
         self.assertIn("metric definition added for a baselined key: backend.vulture_findings", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_symlinked_baseline_needs_ratchet_loosen(self):
+        # git stores a symlink's target name as its blob, so this name reads as a baseline
+        # tightened to 0, while check follows the link to whatever file it names.
+        self.adopted_metrics()
+        self.remove("scripts/metrics-baseline.json")
+        os.symlink('{"metrics":{"repo.over_cap_files":0,"backend.mutation_score":1},'
+                   '"ignore_lists":{"knip_ignores":0}}', os.path.join(self.repo, "scripts/metrics-baseline.json"))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("scripts/metrics-baseline.json is not a regular file at head (mode 120000)", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_an_ignore_list_kept_behind_a_symlink_needs_ratchet_loosen(self):
+        # The link is unchanged; the pull request edits the file it points to.
+        self.adopted_metrics()
+        with self.on_main():
+            self.write("lists/whitelist.py", "_.legacy_hook\n")
+            os.symlink("lists/whitelist.py", os.path.join(self.repo, "vulture_whitelist.py"))
+        self.write("lists/whitelist.py", "_.legacy_hook\n_.new_hook\n")
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("vulture_whitelist.py is not a regular file at head (mode 120000)", refused.out)
 
     def test_moving_the_baseline_or_changing_node_bin_needs_ratchet_loosen(self):
         self.adopted_metrics()

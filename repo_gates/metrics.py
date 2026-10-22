@@ -193,9 +193,21 @@ def split_file_coupling(groups: dict[str, list[str]]) -> dict[str, float]:
     return result
 
 
+def regular_file(root: Path, rel: str) -> Path:
+    """root / rel, refused when it or a directory on the way to it is a symlink: the guard
+    judges the blob git stores at rel, which for a symlink is only the target's name."""
+    path = root
+    for part in Path(rel).parts:
+        path = path / part
+        if path.is_symlink():
+            raise GateError(f"{rel}: {path.relative_to(root)} is a symlink; the baseline and ignore lists "
+                            "must be regular files")
+    return path
+
+
 def ignore_list_size(root: Path, kind: str, options: dict) -> int:
     """Count the entries of one ignore list; a missing file has none."""
-    path = root / options["file"]
+    path = regular_file(root, options["file"])
     return count_entries(kind, options, path.read_text()) if path.exists() else 0
 
 
@@ -336,7 +348,8 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
     is not loosening; changing or removing one is, and so is defining a metric the merge
     base's baseline already holds, because the definition sets the direction check uses.
     A merge base without [metrics] has nothing to judge the first baseline by, so adding
-    [metrics] is loosening.
+    [metrics] is loosening. A baseline or ignore-list file that is not a regular file at
+    head (a symlink, whose blob is its target's name) is loosening too.
     """
     if old.metrics is None:
         if new.metrics is None:
@@ -356,6 +369,11 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
                 found.append(f"{label} definition {'changed' if name in after else 'removed'}: {name}")
     for name, il in sorted(old.metrics.ignore_lists.items()):
         found += _ignore_file_loosenings(name, il, merge_base, head)
+    files = {new.metrics.baseline} | {il.options["file"] for il in new.metrics.ignore_lists.values()}
+    for path in sorted(files | {il.options["file"] for il in old.metrics.ignore_lists.values()}):
+        mode = gitio.mode(head, path)
+        if mode not in (None, "100644", "100755"):
+            found.append(f"{path} is not a regular file at head (mode {mode})")
     base = _baseline_at(merge_base, old.metrics.baseline)
     for name in sorted(new.metrics.metrics.keys() - old.metrics.metrics.keys()):
         if name in base.get("metrics", {}):
@@ -403,7 +421,7 @@ def run(command: str, config: Config, out: str | None = None, pairs: list[str] |
     # Every path in the config, and every path git prints, is relative to the root.
     root = Path(gitio.text("rev-parse", "--show-toplevel").strip())
     os.chdir(root)
-    path = root / metrics.baseline
+    path = regular_file(root, metrics.baseline)
     baseline = parse_baseline(path.read_text(), metrics.baseline) if path.exists() else None
     if command == "record":
         if baseline is None:

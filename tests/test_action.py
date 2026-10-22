@@ -55,14 +55,14 @@ class Action(RepoCase):
             "       3 new      0 moved  app/feature.py",
         ])
 
-    def test_a_ceiling_lowered_on_main_after_the_branch_point_applies(self):
+    def test_an_allowance_lowered_on_main_after_the_branch_point_applies(self):
         git(self.repo, "checkout", "-q", "main")
         self.write_bytes("app.py", 26_000)
-        self.write(".repo-gates.toml", '[file_size.ceilings]\n"app.py" = 29000\n')
+        self.write(".repo-gates.toml", '[file_size.allowances]\n"app.py" = 29000\n')
         self.commit("base")
         git(self.repo, "branch", "-q", "-f", "change")
-        self.write(".repo-gates.toml", '[file_size.ceilings]\n"app.py" = 25000\n')
-        self.commit("lower the ceiling")
+        self.write(".repo-gates.toml", '[file_size.allowances]\n"app.py" = 25000\n')
+        self.commit("lower the allowance")
         git(self.repo, "checkout", "-q", "change")
         self.write_bytes("app.py", 28_000)
         self.commit("grow")
@@ -70,7 +70,7 @@ class Action(RepoCase):
         proc = self.run_action(self.check_out_merge_commit())
 
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn("  app.py: 28,000 bytes, 1 lines (ceiling 25,000 bytes)", proc.stdout)
+        self.assertIn("  app.py: 28,000 bytes, 1 lines (allowance 25,000 bytes)", proc.stdout)
 
     def test_a_checkout_of_the_branch_instead_of_the_merge_commit_is_refused(self):
         self.write("app/feature.py", code_lines(3, "f"))

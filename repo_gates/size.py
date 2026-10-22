@@ -21,6 +21,8 @@ from . import classes, diffcount, github, gitio
 from .config import Config
 from .messages import NO_SHRINK
 
+CHECKPOINT = 600
+BLOCK = 1200
 APPROVAL_LABEL = "size-ok"
 ESTIMATE = re.compile(r"^[\s>*_-]*size estimate[*_\s]*:[*_\s]*~?\s*(\d[\d,]*)", re.IGNORECASE | re.MULTILINE)
 TOP_FILES = 10
@@ -54,11 +56,11 @@ class Measure:
     generated: int = 0
     production_files: list[diffcount.FileCount] = field(default_factory=list)
 
-    def line(self, config: Config) -> str:
+    def line(self) -> str:
         return (
             f"new {self.new:,} · moved {self.moved:,} · deleted {self.deleted:,} · "
             f"tests {self.tests:,} · docs {self.docs:,} · generated {self.generated:,} "
-            f"(checkpoint {config.checkpoint:,}, block {config.block:,})"
+            f"(checkpoint {CHECKPOINT:,}, block {BLOCK:,})"
         )
 
 
@@ -127,12 +129,12 @@ def find_pr(pr_number: int | None) -> github.PullRequest | None:
 
 def run(base: str, head: str, config: Config, pr_number: int | None) -> int:
     result = measure(gitio.merge_base(base, head), head)
-    print(result.line(config))
+    print(result.line())
     for c in result.production_files[:TOP_FILES]:
         print(f"  {c.new:>6,} new {c.moved:>6,} moved  {c.path}")
-    if result.new > config.checkpoint:
-        print(f"\nOver the checkpoint ({config.checkpoint:,}). {CHECKPOINT_QUESTION}")
-    if result.new <= config.block:
+    if result.new > CHECKPOINT:
+        print(f"\nOver the checkpoint ({CHECKPOINT:,}). {CHECKPOINT_QUESTION}")
+    if result.new <= BLOCK:
         return 0
 
     try:

@@ -47,7 +47,7 @@ class FileSize(RepoCase):
         with self.on_main():
             self.write("app/big.py", "x" * 34_889 + "\n" + "kept line\n" * 10)
             self.write("app/legacy.py", "y" * 24_999 + "\n" + "kept line\n" * 10)
-            self.write(".repo-gates.toml", '[file_size.ceilings]\n"web/legacy.py" = 26000\n')
+            self.write(".repo-gates.toml", '[file_size.allowances]\n"web/legacy.py" = 26000\n')
         self.remove("app/big.py")
         self.remove("app/legacy.py")
         self.write("web/moved_big.py", "x" * 34_889 + "\n" + "kept line\n" * 10 + "z" * 2_999 + "\n")
@@ -77,10 +77,10 @@ class FileSize(RepoCase):
         self.assertEqual(result.code, 1)
         self.assertIn("src/rows.py: 60,000 bytes, 1 lines (new file)", result.out)
 
-    def test_an_over_cap_file_grows_up_to_its_ceiling_and_no_further(self):
+    def test_an_over_cap_file_grows_up_to_its_allowance_and_no_further(self):
         with self.on_main():
             self.write_bytes("app/legacy.py", 25_000)
-            self.write(".repo-gates.toml", '[file_size.ceilings]\n"app/legacy.py" = 29000\n')
+            self.write(".repo-gates.toml", '[file_size.allowances]\n"app/legacy.py" = 29000\n')
 
         self.write_bytes("app/legacy.py", 29_000)
         self.commit()
@@ -90,15 +90,14 @@ class FileSize(RepoCase):
         self.commit()
         result = self.cap()
         self.assertEqual(result.code, 1)
-        self.assertIn("app/legacy.py: 29,001 bytes, 1 lines (ceiling 29,000 bytes)", result.out)
+        self.assertIn("app/legacy.py: 29,001 bytes, 1 lines (allowance 29,000 bytes)", result.out)
 
-    def test_an_allowance_overrides_a_ceiling_but_never_passes_the_allowance_maximum(self):
+    def test_an_allowance_never_passes_the_allowance_maximum(self):
         self.write(".gitattributes", "*.csv -size-cap\n")
         self.write_bytes("data/rows.csv", 60_000)
         self.write_bytes("app/unit.py", 30_000)
         self.write_bytes("app/huge.py", 38_000)
-        self.write(".repo-gates.toml", '[file_size.ceilings]\n"app/unit.py" = 22000\n\n'
-                                       '[file_size.allowances]\n"app/unit.py" = 30000\n"app/huge.py" = 50000\n')
+        self.write(".repo-gates.toml", '[file_size.allowances]\n"app/unit.py" = 30000\n"app/huge.py" = 50000\n')
         self.commit()
 
         result = self.cap()
@@ -107,21 +106,20 @@ class FileSize(RepoCase):
         self.assertIn("app/huge.py: 38,000 bytes, 1 lines (allowance 37,000 bytes)", result.out)
         self.assertNotIn("app/unit.py", result.out)
         self.assertNotIn("rows.csv", result.out)
+        self.assertIn("File size cap: 20,000 bytes", result.out)
+        self.assertIn("at most 37,000 bytes", result.out)
 
-    def test_the_cap_and_maximum_come_from_the_config(self):
-        self.write(".repo-gates.toml", '[file_size]\ncap = 1000\nallowance_max = 1500\n\n'
-                                       '[file_size.allowances]\n"app/unit.py" = 4000\n')
-        self.write_bytes("app/unit.py", 1_501)
-        self.write_bytes("app/fits.py", 1_000)
-        self.commit()
+    def test_a_repo_cannot_set_its_own_limits(self):
+        for config, key in (("[size]\ncheckpoint = 900\n", "checkpoint"), ("[size]\nblock = 5000\n", "block"),
+                            ("[file_size]\ncap = 90000\n", "cap"),
+                            ("[file_size]\nallowance_max = 50000\n", "allowance_max")):
+            with self.subTest(key=key):
+                self.write(".repo-gates.toml", config)
+                self.commit()
 
-        result = self.cap()
-
-        self.assertEqual(result.code, 1)
-        self.assertIn("File size cap: 1,000 bytes", result.out)
-        self.assertIn("app/unit.py: 1,501 bytes, 1 lines (allowance 1,500 bytes)", result.out)
-        self.assertNotIn("app/fits.py", result.out)
-        self.assertIn("at most 1,500 bytes", result.out)
+                for result in (self.cap(), self.size()):
+                    self.assertEqual(result.code, 2)
+                    self.assertIn(f"unknown key {key};", result.err)
 
     def test_generated_vendored_and_binary_files_are_skipped(self):
         self.write(".gitattributes", "gen/** linguist-generated\nvendor/** linguist-vendored\n*.dat binary\n")

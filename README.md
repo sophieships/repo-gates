@@ -44,10 +44,10 @@ It always prints one size line and the production files with the most new lines:
 new 412 · moved 1,830 · deleted 960 · tests 650 · docs 40 · generated 3,100 (checkpoint 600, block 1,200)
 ```
 
-- Up to the checkpoint (600 by default): nothing else.
+- Up to the checkpoint (600): nothing else.
 - Over the checkpoint: it asks whether part of the change stands on its own and should
   land first, and passes.
-- Over the block (1,200 by default): it fails unless Sophie approved the size, and
+- Over the block (1,200): it fails unless Sophie approved the size, and
   points to the reduction pass in `~/.claude/skills/ship/size-review.md` (dotclaude),
   which lists the allowed and forbidden moves, and says not to shrink to fit.
 
@@ -89,15 +89,15 @@ An agent reads a file whole, and a file past about 20,000 bytes (about 540 lines
 costs more context than the change needs. A changed file over the cap fails when:
 
 - it has an allowance (a file judged to be one unit) and is over it; an allowance
-  counts at most `allowance_max` bytes whatever the config says;
-- it has a ceiling (it was over the cap when ceilings began) and is over it;
-- it has neither and is new, crossed the cap in this change, or grew. A renamed file
-  is compared with its size under its old name, or is new if its old path was skipped.
+  counts at most 37,000 bytes (about 1,000 lines) whatever the config says;
+- it has no allowance and is new, crossed the cap in this change, or grew. A renamed
+  file is compared with its size under its old name, or is new if its old path was
+  skipped.
 
-A file already over the cap without a limit may shrink or stay the same, so the cap
-ratchets a repo down without a flag day. Paths marked `binary`, `-diff`,
-`linguist-generated`, `linguist-vendored` or `-size-cap` are skipped. The limits come
-from the change's own `.repo-gates.toml` (the index for `--staged`). The failure
+A file already over the cap without an allowance may shrink or stay the same but never
+grow, so the cap ratchets a repo down without a flag day. Paths marked `binary`,
+`-diff`, `linguist-generated`, `linguist-vendored` or `-size-cap` are skipped.
+Allowances come from the change's own `.repo-gates.toml` (the index for `--staged`). The failure
 message explains how to find a seam and split, and says not to shrink to fit.
 
 ## `repo-gates guard`: the gates cannot be loosened quietly
@@ -106,13 +106,13 @@ message explains how to find a seam and split, and says not to shrink to fit.
 repo-gates guard --base REF [--head REF] [--pr N]
 ```
 
-The gates read their limits from the change being checked, so a change could raise
-its own limit. The guard compares `head` with `merge-base(base, head)` and fails,
+The gates read allowances and path classes from the change being checked, so a change
+could raise its own limit. The guard compares `head` with `merge-base(base, head)` and fails,
 unless the pull request has the `ratchet-loosen` label, when the change:
 
-- raises `checkpoint`, `block`, `cap` or `allowance_max`, or turns on `notice_only`;
-- raises a file's limit (its allowance, else its ceiling, else the cap) for any path
-  named in the old or new config, so deleting an allowance under a higher ceiling counts;
+- turns on `notice_only`;
+- raises a file's limit (its allowance, else the cap) for any path named in the old or
+  new config;
 - takes a file out of production or out of the file-size cap: every file at `head` is
   classified under the merge base's `.gitattributes` and under `head`'s, so adding,
   deleting or reordering a rule counts;
@@ -143,22 +143,16 @@ Only Sophie applies `size-ok` and `ratchet-loosen`.
 version = "<40-character repo-gates commit SHA, the same one the workflow pins>"
 
 [size]
-checkpoint = 600
-block = 1200
 notice_only = false   # true: report a block without failing, for a repo's first week
-
-[file_size]
-cap = 20000
-allowance_max = 37000
 
 [file_size.allowances]
 "backend/app/models/core.py" = 30000
-
-[file_size.ceilings]
-"frontend/src/legacy/board.tsx" = 29000
 ```
 
-A missing file or key takes the default shown. An unknown key is an error.
+A missing file or key takes the default shown. An unknown key is an error. The
+checkpoint (600), the block (1,200), the cap (20,000 bytes) and the allowance maximum
+(37,000 bytes) are the same in every repo: they are set in this repository, and a
+change to one reaches each repo when it moves its pin.
 
 ## CI: the composite action
 

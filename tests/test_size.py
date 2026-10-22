@@ -49,8 +49,7 @@ class Counting(RepoCase):
 
     def test_deletions_are_free(self):
         with self.on_main():
-            self.write("app/old.py", code_lines(40, "old") + code_lines(2, "kept"))
-            self.write(".repo-gates.toml", "[size]\ncheckpoint = 5\nblock = 10\n")
+            self.write("app/old.py", code_lines(1300, "old") + code_lines(2, "kept"))
         self.write("app/old.py", code_lines(2, "kept"))
         self.commit()
 
@@ -58,7 +57,7 @@ class Counting(RepoCase):
 
         self.assertEqual(result.code, 0)
         self.assertEqual(result.out.splitlines(), [
-            "new 0 · moved 0 · deleted 40 · tests 0 · docs 0 · generated 0 (checkpoint 5, block 10)",
+            f"new 0 · moved 0 · deleted 1,300 · tests 0 · docs 0 · generated 0 {DEFAULTS}",
         ])
 
     def test_a_copy_without_a_deletion_counts_as_new(self):
@@ -198,8 +197,8 @@ class Thresholds(RepoCase):
 
     def test_notice_only_reports_the_block_and_passes(self):
         with self.on_main():
-            self.write(".repo-gates.toml", "[size]\ncheckpoint = 5\nblock = 10\nnotice_only = true\n")
-        self.write("app/feature.py", code_lines(11, "f"))
+            self.write(".repo-gates.toml", "[size]\nnotice_only = true\n")
+        self.write("app/feature.py", code_lines(1201, "f"))
         self.commit()
 
         result = self.size()
@@ -209,11 +208,6 @@ class Thresholds(RepoCase):
 
 
 class Approval(RepoCase):
-    def lower_block(self) -> None:
-        """1,000 lines is under the default block; a block of 200 lets the estimate decide."""
-        with self.on_main():
-            self.write(".repo-gates.toml", "[size]\ncheckpoint = 100\nblock = 200\n")
-
     def over_block(self, lines: int) -> None:
         self.write("app/feature.py", code_lines(lines, "f"))
         self.commit()
@@ -232,28 +226,26 @@ class Approval(RepoCase):
         result = self.size("--pr", "7", github=FakeGitHub(prs={7: {"labels": ["ratchet-loosen"]}}))
         self.assertEqual(result.code, 1)
 
-    def test_an_estimate_of_500_on_the_closing_issue_covers_1000_lines(self):
-        self.lower_block()
-        self.over_block(1000)
+    def test_an_estimate_of_650_on_the_closing_issue_covers_1300_lines(self):
+        self.over_block(1300)
         github = FakeGitHub(prs={7: {"closing": [3]}},
-                            issues={3: {"labels": ["size-ok"], "body": "Plan.\n\nSize estimate: ~500\n"}})
+                            issues={3: {"labels": ["size-ok"], "body": "Plan.\n\nSize estimate: ~650\n"}})
 
         result = self.size("--pr", "7", github=github)
 
         self.assertEqual(result.code, 0)
-        self.assertIn("size estimate 500 covers up to 1,000 new lines", result.out)
+        self.assertIn("size estimate 650 covers up to 1,300 new lines", result.out)
 
-    def test_an_estimate_of_500_does_not_cover_1001_lines(self):
-        self.lower_block()
-        self.over_block(1001)
+    def test_an_estimate_of_650_does_not_cover_1301_lines(self):
+        self.over_block(1301)
         github = FakeGitHub(prs={7: {"closing": [3]}},
-                            issues={3: {"labels": ["size-ok"], "body": "Size estimate: 500"}})
+                            issues={3: {"labels": ["size-ok"], "body": "Size estimate: 650"}})
 
         result = self.size("--pr", "7", github=github)
 
         self.assertEqual(result.code, 1)
-        self.assertIn("Issue #3 has `size-ok` with size estimate 500, which covers up to 1,000 new lines; "
-                      "this change has 1,001.", result.out)
+        self.assertIn("Issue #3 has `size-ok` with size estimate 650, which covers up to 1,300 new lines; "
+                      "this change has 1,301.", result.out)
 
     def test_a_closing_issue_in_another_repository_does_not_approve(self):
         self.over_block(1201)
@@ -315,8 +307,8 @@ class Approval(RepoCase):
 
     def test_a_failed_approval_lookup_passes_under_notice_only(self):
         with self.on_main():
-            self.write(".repo-gates.toml", "[size]\ncheckpoint = 5\nblock = 10\nnotice_only = true\n")
-        self.over_block(11)
+            self.write(".repo-gates.toml", "[size]\nnotice_only = true\n")
+        self.over_block(1201)
         github = FakeGitHub(api_error="HTTP 403: Resource not accessible by integration")
 
         result = self.size("--pr", "7", github=github)
@@ -328,9 +320,7 @@ class Approval(RepoCase):
         self.assertIn("size.notice_only is true in .repo-gates.toml, so this run passes.", result.out)
 
     def test_a_failed_approval_lookup_is_an_error_outside_notice_only(self):
-        with self.on_main():
-            self.write(".repo-gates.toml", "[size]\ncheckpoint = 5\nblock = 10\n")
-        self.over_block(11)
+        self.over_block(1201)
         github = FakeGitHub(api_error="HTTP 403: Resource not accessible by integration")
 
         result = self.size("--pr", "7", github=github)

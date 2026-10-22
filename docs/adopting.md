@@ -30,38 +30,18 @@ repo-gates commit.
 
 ```toml
 version = "<sha>"
-
-[size]
-checkpoint = 600
-block = 1200
-
-[file_size]
-cap = 20000
-allowance_max = 37000
 ```
 
+The thresholds and the cap are the same in every repo and have no keys here.
+
 - A repo adopting the gates for the first time (portfolio-platform, GitGraph,
-  sappho-workspace, berkeley-scene) adds `notice_only = true` under `[size]` for its
+  sappho-workspace, berkeley-scene) adds `[size]` with `notice_only = true` for its
   first week. Over-the-block results are then printed without failing, also when the
   approval lookup fails (a missing token scope, for example), so a wrong path class or
   permission shows before it blocks anyone. A follow-up pull request a week later deletes
   the line; that tightens, so it needs no label.
-- Allowances and ceilings, when the repo has them, go in `[file_size.allowances]` and
-  `[file_size.ceilings]`, one `"path" = bytes` per line. fermplot's are in
-  `scripts/metrics-baseline.json`; convert them with:
-
-  ```sh
-  python3 - <<'EOF'
-  import json
-  baseline = json.load(open("scripts/metrics-baseline.json"))
-  for section, table in (("size_allowances", "allowances"), ("over_cap_ceilings", "ceilings")):
-      print(f"\n[file_size.{table}]")
-      for path, size in sorted(baseline.get(section, {}).items()):
-          print(f'"{path}" = {size}')
-  EOF
-  ```
-
-  Append the output to `.repo-gates.toml`.
+- Allowances, when the repo has them, go in `[file_size.allowances]`, one
+  `"path" = bytes` per line.
 
 ## 2. Mark path classes in `.gitattributes`
 
@@ -217,28 +197,19 @@ open the draft pull request on the first push so that lookup has something to fi
 - `scripts/pr_size.py` and `scripts/check_file_size.py`.
 - The CI steps that ran them, and any `curl` or `github-script` step that only fetched
   labels for them.
-- Their tests, and their entries in any changed-file classifier (fermplot:
-  `BACKEND_SCRIPTS` in `scripts/ci_changed.py`, `backend/tests/test_file_size_limits.py`
-  and the `test_ci_changed.py` line).
+- Their tests, and their entries in any changed-file classifier.
 - Mentions in AGENTS.md, Makefile help text and `.gitattributes` comments that name the
   old scripts; point them at `repo-gates` instead.
 
-fermplot only (after PR #1332 merges): its metrics ratchet stays.
-
-- `scripts/metrics_ratchet.py` imports `CAP`, `ALLOWANCE_MAX` and `SKIP_ATTRS` from
-  `check_file_size.py`. Read `cap`, `allowance_max`, `allowances` and `ceilings` from
-  `.repo-gates.toml` with `tomllib` instead, and make `tighten` write lowered ceilings
-  to `[file_size.ceilings]` in that file.
-- Remove `over_cap_ceilings` and `size_allowances` from `scripts/metrics-baseline.json`
-  and from `scripts/ratchet_guard.py`'s `loosenings`; `repo-gates guard` checks them now.
-  Remove `scripts/check_file_size.py` from its `RULE_FILES` and add `.repo-gates.toml`.
-- The split advice no longer names `split_groups`; keep that instruction in fermplot's
-  AGENTS.md.
+fermplot only: its metrics ratchet stays. `scripts/metrics_ratchet.py` counts
+`repo.over_cap_files` with its own skip list; add `size-cap` to it, so the metric counts
+the files the cap checks. `scripts/ratchet_guard.py` guards only
+`scripts/metrics-baseline.json`; `repo-gates guard` covers `.repo-gates.toml`.
 
 ## 7. Labels and the adoption pull request
 
 The adoption pull request sets `version` for the first time and usually adds
-`size-class` or generated rules and, in fermplot, every ceiling, so the guard refuses
+`size-class` or generated rules, so the guard refuses
 it until Sophie applies `ratchet-loosen`. Say so in the
 pull request body, list the rules and limits added, and wait. Agents never apply
 `size-ok` or `ratchet-loosen`.

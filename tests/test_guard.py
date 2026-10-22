@@ -27,9 +27,8 @@ class Guard(RepoCase):
             self.write(".github/workflows/ci.yml", workflow(PIN_A))
 
     def test_an_unchanged_or_tightened_config_passes(self):
-        self.adopted('[size]\ncheckpoint = 600\nblock = 1200\n\n[file_size.ceilings]\n"app/a.py" = 29000\n')
-        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[size]\ncheckpoint = 500\nblock = 1000\n\n'
-                                       '[file_size.ceilings]\n"app/a.py" = 26000\n')
+        self.adopted('[file_size.allowances]\n"app/a.py" = 29000\n')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.allowances]\n"app/a.py" = 26000\n')
         self.commit()
 
         result = self.guard()
@@ -37,62 +36,45 @@ class Guard(RepoCase):
         self.assertEqual(result.code, 0)
         self.assertEqual(result.out, "The gates did not loosen.\n")
 
-    def test_a_raised_threshold_needs_ratchet_loosen(self):
-        self.adopted("[size]\nblock = 1200\n")
-        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[size]\nblock = 1500\n')
+    def test_a_raised_allowance_needs_ratchet_loosen(self):
+        self.adopted('[file_size.allowances]\n"app/a.py" = 26000\n')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.allowances]\n"app/a.py" = 30000\n')
         self.commit()
 
         refused = self.guard()
         self.assertEqual(refused.code, 1)
-        self.assertIn("block raised: 1,200 -> 1,500", refused.out)
+        self.assertIn("file limit raised: app/a.py 26,000 -> 30,000 bytes", refused.out)
         self.assertIn("Only Sophie applies the `ratchet-loosen` label", refused.out)
 
         allowed = self.guard(["ratchet-loosen"])
         self.assertEqual(allowed.code, 0)
         self.assertIn("allowed by the `ratchet-loosen` label", allowed.out)
 
-    def test_a_raise_over_the_default_counts_when_the_key_was_absent(self):
-        self.adopted()
-        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size]\ncap = 25000\n')
-        self.commit()
-
-        self.assertIn("cap raised: 20,000 -> 25,000", self.guard().out)
-
     def test_size_ok_does_not_stand_in_for_ratchet_loosen(self):
         self.adopted()
-        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[size]\ncheckpoint = 700\n')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.allowances]\n"app/a.py" = 30000\n')
         self.commit()
 
         self.assertEqual(self.guard(["size-ok"]).code, 1)
 
-    def test_allowances_ceilings_and_notice_only_are_guarded(self):
-        self.adopted('[file_size.ceilings]\n"app/a.py" = 29000\n')
+    def test_new_allowances_and_notice_only_are_guarded(self):
+        self.adopted('[file_size.allowances]\n"app/a.py" = 29000\n')
         self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[size]\nnotice_only = true\n\n'
-                                       '[file_size.ceilings]\n"app/a.py" = 31000\n"app/new.py" = 24000\n\n'
-                                       '[file_size.allowances]\n"app/c.py" = 30000\n')
+                                       '[file_size.allowances]\n"app/a.py" = 29000\n"app/new.py" = 24000\n'
+                                       '"app/huge.py" = 50000\n')
         self.commit()
 
         result = self.guard()
 
         self.assertEqual(result.code, 1)
-        for line in ("size.notice_only turned on", "file limit raised: app/a.py 29,000 -> 31,000 bytes",
-                     "file limit raised: app/new.py 20,000 -> 24,000 bytes",
-                     "file limit raised: app/c.py 20,000 -> 30,000 bytes"):
+        for line in ("size.notice_only turned on", "file limit raised: app/new.py 20,000 -> 24,000 bytes",
+                     "file limit raised: app/huge.py 20,000 -> 37,000 bytes"):
             self.assertIn(line, result.out)
+        self.assertNotIn("app/a.py", result.out)
 
-    def test_deleting_an_allowance_under_a_higher_ceiling_is_refused(self):
-        self.adopted('[file_size.allowances]\n"app/a.py" = 26000\n\n[file_size.ceilings]\n"app/a.py" = 35000\n')
-        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.ceilings]\n"app/a.py" = 35000\n')
-        self.commit()
-
-        result = self.guard()
-
-        self.assertEqual(result.code, 1)
-        self.assertIn("file limit raised: app/a.py 26,000 -> 35,000 bytes", result.out)
-
-    def test_deleting_the_ceiling_of_a_file_over_the_cap_is_refused(self):
-        # Without its ceiling an over-cap file is held only to its old size, which is looser.
-        self.adopted('[file_size.ceilings]\n"app/a.py" = 25000\n')
+    def test_deleting_the_allowance_of_a_file_over_the_cap_is_refused(self):
+        # Without its allowance an over-cap file is held only to its old size, which is looser.
+        self.adopted('[file_size.allowances]\n"app/a.py" = 25000\n')
         self.write("app/a.py", "x" * 25_500)
         self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
         self.commit()
@@ -102,8 +84,8 @@ class Guard(RepoCase):
         self.assertEqual(result.code, 1)
         self.assertIn("file limit removed: app/a.py is 25,500 bytes, over the cap", result.out)
 
-    def test_deleting_the_ceiling_of_a_file_under_the_cap_passes(self):
-        self.adopted('[file_size.ceilings]\n"app/a.py" = 25000\n')
+    def test_deleting_the_allowance_of_a_file_under_the_cap_passes(self):
+        self.adopted('[file_size.allowances]\n"app/a.py" = 25000\n')
         self.write("app/a.py", "x" * 19_000)
         self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
         self.commit()
@@ -114,8 +96,8 @@ class Guard(RepoCase):
         self.assertEqual(result.out, "The gates did not loosen.\n")
 
     def test_a_failed_label_lookup_is_an_error(self):
-        self.adopted("[size]\nblock = 1200\n")
-        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[size]\nblock = 1500\n')
+        self.adopted()
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[size]\nnotice_only = true\n')
         self.commit()
         github = FakeGitHub(api_error="HTTP 403: Resource not accessible by integration")
 

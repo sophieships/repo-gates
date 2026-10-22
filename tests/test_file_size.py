@@ -107,6 +107,48 @@ class FileSize(RepoCase):
         self.assertNotIn("app/unit.py", result.out)
         self.assertNotIn("rows.csv", result.out)
 
+    def test_an_over_cap_file_grows_up_to_its_ceiling_and_no_further(self):
+        with self.on_main():
+            self.write_bytes("app/legacy.py", 50_000)
+            self.write(".repo-gates.toml", '[file_size.ceilings]\n"app/legacy.py" = 52691\n')
+
+        self.write_bytes("app/legacy.py", 52_691)
+        self.commit()
+        self.assertEqual(self.cap().code, 0)
+
+        self.write_bytes("app/legacy.py", 52_692)
+        self.commit()
+        result = self.cap()
+        self.assertEqual(result.code, 1)
+        self.assertIn("app/legacy.py: 52,692 bytes, 1 lines (ceiling 52,691 bytes)", result.out)
+
+    def test_a_ceiling_does_not_pass_a_new_file_or_one_crossing_the_cap(self):
+        with self.on_main():
+            self.write_bytes("app/crossing.py", 19_000)
+        self.write(".repo-gates.toml", '[file_size.ceilings]\n"app/new.py" = 30000\n"app/crossing.py" = 30000\n')
+        self.write_bytes("app/new.py", 21_000)
+        self.write_bytes("app/crossing.py", 21_000)
+        self.commit()
+
+        result = self.cap()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("app/new.py: 21,000 bytes, 1 lines (new file)", result.out)
+        self.assertIn("app/crossing.py: 21,000 bytes, 1 lines (was 19,000 bytes)", result.out)
+
+    def test_an_allowance_wins_over_a_ceiling(self):
+        with self.on_main():
+            self.write_bytes("app/unit.py", 25_000)
+            self.write(".repo-gates.toml", '[file_size.allowances]\n"app/unit.py" = 26000\n\n'
+                                           '[file_size.ceilings]\n"app/unit.py" = 40000\n')
+        self.write_bytes("app/unit.py", 27_000)
+        self.commit()
+
+        result = self.cap()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("app/unit.py: 27,000 bytes, 1 lines (allowance 26,000 bytes)", result.out)
+
     def test_a_repo_cannot_set_its_own_limits(self):
         for config, key in (("[size]\ncheckpoint = 900\n", "checkpoint"), ("[size]\nblock = 5000\n", "block"),
                             ("[file_size]\ncap = 90000\n", "cap"),

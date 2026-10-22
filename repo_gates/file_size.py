@@ -4,14 +4,17 @@ A file at or under the cap passes. A file over it:
 
 - with an allowance (a file judged to be one unit) passes up to the allowance, which
   counts at most ALLOWANCE_MAX bytes;
-- else fails when it is new, crossed the cap in this change, or grew.
+- else fails when it is new or crossed the cap in this change;
+- else, with a ceiling, passes up to the ceiling, which has no maximum;
+- else fails when it grew.
 
 A renamed file is compared with its size under its old name, or is new if its old
 path was skipped.
 
-Allowances come from the change's own .repo-gates.toml; `repo-gates guard` refuses a
-pull request that raises one. Paths marked binary, -diff, linguist-generated,
-linguist-vendored or -size-cap are skipped.
+Allowances and ceilings come from the change's own .repo-gates.toml; `repo-gates guard`
+refuses a pull request that adds or raises one. `repo-gates file-size --ceilings` lowers
+the ceilings to the files' sizes (ceilings.py). Paths marked binary, -diff,
+linguist-generated, linguist-vendored or -size-cap are skipped.
 """
 
 from __future__ import annotations
@@ -75,9 +78,12 @@ def is_skipped(attrs: dict[str, str]) -> bool:
     return classes.is_generated(attrs) or attrs.get("size-cap") == "unset"
 
 
-def limits(config: Config) -> dict[str, int]:
-    """Return {path: bytes} for each allowance, counted at most ALLOWANCE_MAX."""
-    return {path: min(n, ALLOWANCE_MAX) for path, n in config.allowances.items()}
+def limits(config: Config) -> dict[str, tuple[int, str]]:
+    """Return {path: (bytes, kind)} for each file with a limit: its allowance, counted at
+    most ALLOWANCE_MAX, else its ceiling."""
+    found = {path: (n, "ceiling") for path, n in config.ceilings.items()}
+    found.update((path, (min(n, ALLOWANCE_MAX), "allowance")) for path, n in config.allowances.items())
+    return found
 
 
 def failures(before: str, after: str | None, config: Config) -> list[tuple[str, int, str]]:
@@ -93,16 +99,22 @@ def failures(before: str, after: str | None, config: Config) -> list[tuple[str, 
         size = gitio.blob_size(after, path)
         if size is None or size <= CAP:
             continue
-        if path in allowed:
-            if size > allowed[path]:
-                found.append((path, size, f"allowance {allowed[path]:,} bytes"))
+        limit, kind = allowed.get(path, (None, None))
+        if kind == "allowance":
+            if size > limit:
+                found.append((path, size, f"allowance {limit:,} bytes"))
             continue
         # A file renamed from an exempt path was never held to the cap: it is new to it.
         exempt_source = source != path and is_skipped(source_attrs.get(source, {}))
         old = None if exempt_source else gitio.blob_size(before, source)
         if old is None:
             found.append((path, size, "new file"))
-        elif old <= CAP or size > old:
+        elif old <= CAP:
+            found.append((path, size, f"was {old:,} bytes"))
+        elif kind == "ceiling":
+            if size > limit:
+                found.append((path, size, f"ceiling {limit:,} bytes"))
+        elif size > old:
             found.append((path, size, f"was {old:,} bytes"))
     return found
 

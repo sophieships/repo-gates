@@ -56,10 +56,10 @@ def config_loosenings(old: Config, new: Config) -> list[str]:
     return found
 
 
-def _file_limit(limits: dict[str, int], path: str) -> int:
-    """The most bytes path may have: its allowance, else the cap. A file at or under the
-    cap always passes, so an allowance below the cap counts as the cap."""
-    return max(limits.get(path, file_size.CAP), file_size.CAP)
+def _file_limit(limits: dict[str, tuple[int, str]], path: str) -> int:
+    """The most bytes path may have: its allowance, else its ceiling, else the cap. A file
+    at or under the cap always passes, so a limit below the cap counts as the cap."""
+    return max(limits[path][0] if path in limits else file_size.CAP, file_size.CAP)
 
 
 def _split_rule(line: str) -> tuple[str, list[str]] | None:

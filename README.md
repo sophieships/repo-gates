@@ -155,7 +155,7 @@ metric (a mutation score) and refuses a value worse than the baseline. The comma
 from the repository root and read the working tree's config.
 
 Each metric names a tool. repo-gates runs it from the repository's environment and
-installs none of them: Python tools with `uv run --no-sync python -P` in the metric's
+installs none of them: Python tools with `uv run --quiet --no-sync python -P` in the metric's
 `cwd` (`-P` keeps a module in the repository from replacing the tool; grimp gets a
 top-level package name, which it locates without importing, and no cache), Node tools from `node_bin` (default `node_modules/.bin`).
 
@@ -168,6 +168,10 @@ top-level package name, which it locates without importing, and no cache), Node 
 | `knip` | unused files plus every issue entry | `cwd` |
 | `over_cap` | tracked files over the file-size cap that the cap does not skip | none |
 | `recorded` | a value stored with `record`, never measured | none |
+
+A vulture run that writes to stderr is an error (exit 2): vulture reports a file it
+cannot parse there, such as one with a misplaced `# type:` comment, and leaves its
+findings out of the count.
 
 Every metric also takes `direction` (`lower`, the default, or `higher`) and `target`.
 An ignore list is counted by `kind`: `lines` (non-blank lines not starting with `#`),

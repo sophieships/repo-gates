@@ -9,8 +9,8 @@
                            worse than the baseline is refused
 
 Each metric has a tool, a direction (lower or higher is better) and a target. The tools
-run from the repository's own environment: Python tools through `uv run --no-sync
-python` in the metric's cwd, Node tools from [metrics] node_bin. repo-gates installs
+run from the repository's own environment: Python tools through `uv run --quiet
+--no-sync python` in the metric's cwd, Node tools from [metrics] node_bin. repo-gates installs
 none of them.
 
 The baseline is JSON at [metrics] baseline: the measured metrics, recorded metrics,
@@ -33,7 +33,7 @@ from . import file_size, gitio
 from .config import Config, IgnoreList, Metric, Metrics
 from .gitio import GateError
 
-PYTHON = ("uv", "run", "--no-sync", "python")
+PYTHON = ("uv", "run", "--quiet", "--no-sync", "python")
 COUPLING_COMMITS = 400
 
 # Strongly connected components with more than one module, by Tarjan's algorithm. It runs
@@ -70,14 +70,19 @@ def python(*args: str) -> list[str]:
     return [*PYTHON, "-P", *args]
 
 
-def run_tool(cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (0,)) -> str:
-    """Run a measuring tool and return its stdout; any other exit code is an error."""
+def run_tool(cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (0,), silent: str | None = None) -> str:
+    """Run a measuring tool and return its stdout; any other exit code is an error. When
+    silent names the tool, anything it writes to stderr is an error too: vulture reports
+    a file it cannot parse there, skips the file and exits as though it had read it."""
     try:
         proc = subprocess.run(cmd, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace")
     except FileNotFoundError as exc:
         raise GateError(f"{cmd[0]} is not installed; install the repository's analysis tools first") from exc
     if proc.returncode not in ok_codes:
-        raise GateError(f"{' '.join(cmd[:4])} failed ({proc.returncode}) in {cwd}:\n{proc.stderr[-4000:]}")
+        raise GateError(f"{' '.join(cmd[:5])} failed ({proc.returncode}) in {cwd}:\n{proc.stderr[-4000:]}")
+    if silent and proc.stderr:
+        raise GateError(f"{silent} wrote to stderr in {cwd}; it skips a file it cannot parse, so its count "
+                        f"would be low:\n{proc.stderr[-4000:]}")
     return proc.stdout
 
 
@@ -109,7 +114,8 @@ class Measurer:
                 self._grimp[key] = json.loads(run_tool(python("-c", GRIMP_SCRIPT, options["package"]), cwd))
             return self._grimp[key][options["count"]]
         if tool == "vulture":
-            return vulture_findings(run_tool(self._vulture_cmd(metric, cwd), cwd, ok_codes=(0, 3)))
+            return vulture_findings(run_tool(self._vulture_cmd(metric, cwd), cwd, ok_codes=(0, 3),
+                                                     silent="vulture"))
         if tool == "jscpd":
             tokens, percent = self._jscpd(metric, cwd)
             if "percent" in options:

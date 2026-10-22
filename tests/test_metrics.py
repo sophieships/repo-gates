@@ -377,6 +377,34 @@ class Commands(RepoCase):
                 self.assertIn(message, result.err)
 
 
+# Recorded from vulture 2.14 on a package with one misplaced type comment: it reports the
+# file on stderr, skips it and exits 3 for the findings left, so the count fell from 5 to 2.
+FAKE_VULTURE = r'''import sys
+print("app/a.py:1: unused import 'app' (90% confidence)")
+print("app/a.py:2: unused function 'dead_a' (60% confidence)")
+print('app/b.py:6: invalid syntax at "print(\"hi\")  # type: int"', file=sys.stderr)
+sys.exit(3)
+'''
+
+
+class VultureSkips(RepoCase):
+    def test_a_file_vulture_cannot_parse_is_an_error(self):
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\n'
+                                       '[metrics.metric."dead"]\ntool = "vulture"\npaths = ["app"]\n')
+        self.commit()
+        with tempfile.TemporaryDirectory() as site:
+            os.makedirs(os.path.join(site, "vulture"))
+            with open(os.path.join(site, "vulture", "__main__.py"), "w") as f:
+                f.write(FAKE_VULTURE)
+            with mock.patch.object(metrics, "PYTHON", (sys.executable,)), \
+                    mock.patch.dict(os.environ, {"PYTHONPATH": site}):
+                result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("vulture wrote to stderr", result.err)
+        self.assertIn('app/b.py:6: invalid syntax at "print("hi")  # type: int"', result.err)
+
+
 class ShadowedTools(RepoCase):
     """A module in the measured repository must not stand in for an installed tool."""
 

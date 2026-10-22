@@ -17,13 +17,20 @@ class GateError(Exception):
 
 
 def git(*args: str, env: dict[str, str] | None = None, input: bytes | None = None) -> bytes:
-    """Run git and return stdout; a non-zero exit raises GateError with git's message."""
-    proc = subprocess.run(
-        ["git", *args],
-        capture_output=True,
-        input=input,
-        env={**os.environ, **env} if env else None,
-    )
+    """Run git and return stdout; a non-zero exit raises GateError with git's message.
+
+    input goes to git through a temporary file, not a pipe: on a host short of pipe
+    buffers, writing a pipe while git fills the other one can block both processes.
+    """
+    with tempfile.TemporaryFile() as stdin:
+        stdin.write(input or b"")
+        stdin.seek(0)
+        proc = subprocess.run(
+            ["git", *args],
+            capture_output=True,
+            stdin=stdin,
+            env={**os.environ, **env} if env else None,
+        )
     if proc.returncode:
         message = proc.stderr.decode(errors="replace").strip()
         raise GateError(f"git {' '.join(args[:3])} failed: {message}")

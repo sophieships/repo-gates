@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from repo_gates import config, metrics
 from tests.helpers import RepoCase
@@ -283,6 +284,48 @@ class Commands(RepoCase):
 
                 self.assertEqual(result.code, 2)
                 self.assertIn(message, result.err)
+
+
+class ShadowedTools(RepoCase):
+    """A module in the measured repository must not stand in for an installed tool."""
+
+    def setUp(self):
+        super().setUp()
+        self._site = tempfile.TemporaryDirectory()
+        site = self._site.name
+        # The installed tools: vulture reports two findings; grimp imports the package it
+        # measures, as the real one does, and reports one cycle.
+        os.makedirs(os.path.join(site, "vulture"))
+        with open(os.path.join(site, "vulture", "__main__.py"), "w") as f:
+            f.write("print('app/a.py:1: unused function f (60% confidence)')\n"
+                    "print('app/b.py:2: unused import os (90% confidence)')\n")
+        with open(os.path.join(site, "grimp.py"), "w") as f:
+            f.write("import importlib\n"
+                    "class G:\n    modules = {'app.a', 'app.b'}\n"
+                    "    def find_modules_directly_imported_by(self, m): return {'app.b': {'app.a'}, 'app.a': {'app.b'}}[m]\n"
+                    "def build_graph(package, include_external_packages):\n"
+                    "    importlib.import_module(package)\n    return G()\n")
+        # The pull request's stand-ins, at the repository root, report nothing.
+        self.write("vulture.py", "")
+        self.write("grimp.py", "class G:\n    modules = set()\n"
+                               "def build_graph(package, include_external_packages): return G()\n")
+        self.write("app/__init__.py", "")
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\n'
+                                       '[metrics.metric."dead"]\ntool = "vulture"\npaths = ["app"]\n'
+                                       '[metrics.metric."cycles"]\ntool = "grimp"\npackage = "app"\ncount = "cycles"\n')
+        self.commit()
+
+    def tearDown(self):
+        self._site.cleanup()
+        super().tearDown()
+
+    def test_vulture_and_grimp_run_the_installed_modules(self):
+        with mock.patch.object(metrics, "PYTHON", (sys.executable,)), \
+                mock.patch.dict(os.environ, {"PYTHONPATH": self._site.name}):
+            result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"], {"dead": 2, "cycles": 1})
 
 
 if __name__ == "__main__":

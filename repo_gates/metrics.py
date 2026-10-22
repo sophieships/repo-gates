@@ -36,9 +36,12 @@ from .gitio import GateError
 PYTHON = ("uv", "run", "--no-sync", "python")
 COUPLING_COMMITS = 400
 
-# Strongly connected components with more than one module, by Tarjan's algorithm.
+# Strongly connected components with more than one module, by Tarjan's algorithm. It runs
+# under -P, so the repository is not on sys.path while grimp loads; the measured package
+# is then found through the cwd appended last, behind the installed modules.
 GRIMP_SCRIPT = """\
-import grimp, json, sys
+import grimp, json, os, sys
+sys.path.append(os.getcwd())
 g = grimp.build_graph(sys.argv[1], include_external_packages=False)
 index = {}; low = {}; stack = []; on = set(); out = []; n = [0]
 sys.setrecursionlimit(100000)
@@ -57,6 +60,12 @@ for m in sorted(g.modules):
     if m not in index: strong(m)
 print(json.dumps({"cycles": len(out), "modules": sum(len(c) for c in out)}))
 """
+
+
+def python(*args: str) -> list[str]:
+    """The repository's Python in safe-path mode: a module in the measured tree, such as a
+    pull request's own vulture.py, cannot replace the installed tool."""
+    return [*PYTHON, "-P", *args]
 
 
 def run_tool(cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (0,)) -> str:
@@ -89,7 +98,7 @@ class Measurer:
         if tool == "grimp":
             key = (cwd, options["package"])
             if key not in self._grimp:
-                self._grimp[key] = json.loads(run_tool([*PYTHON, "-c", GRIMP_SCRIPT, options["package"]], cwd))
+                self._grimp[key] = json.loads(run_tool(python("-c", GRIMP_SCRIPT, options["package"]), cwd))
             return self._grimp[key][options["count"]]
         if tool == "vulture":
             return vulture_findings(run_tool(self._vulture_cmd(metric, cwd), cwd, ok_codes=(0, 3)))
@@ -111,7 +120,7 @@ class Measurer:
         raise GateError(f"{tool} metrics are recorded with `repo-gates metrics record`, not measured")
 
     def _vulture_cmd(self, metric: Metric, cwd: Path) -> list[str]:
-        cmd = [*PYTHON, "-m", "vulture", *metric.options["paths"],
+        cmd = [*python("-m", "vulture"), *metric.options["paths"],
                "--min-confidence", str(metric.options.get("min_confidence", 60))]
         whitelist = metric.options.get("whitelist")
         if whitelist and (cwd / whitelist).exists():

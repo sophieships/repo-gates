@@ -1,0 +1,289 @@
+"""repo-gates metrics: tool output parsing, measure, check, tighten and record."""
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from repo_gates import config, metrics
+from tests.helpers import RepoCase
+
+# Recorded tool output, trimmed to a few entries.
+VULTURE_OUT = """\
+app/services/export.py:41: unused function 'legacy_export' (60% confidence)
+app/models/run.py:12: unused import 'Optional' (90% confidence)
+
+app/api/routes.py:88: unused variable 'request_id' (100% confidence)
+"""
+MADGE_OUT = """[
+  ["features/runs/api.ts", "features/runs/store.ts"],
+  ["lib/charts/axis.ts", "lib/charts/scale.ts", "lib/charts/ticks.ts"]
+]
+"""
+KNIP_OUT = json.dumps({
+    "files": ["src/lib/old-export.ts", "src/features/unused/panel.tsx"],
+    "issues": [
+        {"file": "package.json", "owners": [], "dependencies": [{"name": "left-pad"}],
+         "devDependencies": [], "exports": [], "types": [], "duplicates": []},
+        {"file": "src/lib/format.ts", "owners": [], "dependencies": [],
+         "exports": [{"name": "formatOld", "line": 3}, {"name": "padLeft", "line": 9}],
+         "types": [{"name": "OldShape", "line": 20}], "enumMembers": {}, "duplicates": []},
+    ],
+})
+JSCPD_REPORT = json.dumps({"statistics": {
+    "detectionDate": "2026-10-22T10:00:00.000Z",
+    "formats": {"python": {"total": {"lines": 900, "tokens": 7000, "duplicatedTokens": 280}}},
+    "total": {"lines": 900, "tokens": 7000, "sources": 12, "clones": 3, "duplicatedLines": 40,
+              "duplicatedTokens": 280, "percentage": 4.44, "percentageTokens": 4}}})
+
+LOWER = config.Metric(tool="over_cap", target=0)
+HIGHER = config.Metric(tool="recorded", direction="higher")
+
+
+def metrics_config(**named: config.Metric) -> config.Metrics:
+    return config.Metrics(baseline="metrics.json", metrics=named)
+
+
+class ToolOutput(unittest.TestCase):
+    def test_vulture_counts_one_finding_per_line(self):
+        self.assertEqual(metrics.vulture_findings(VULTURE_OUT), 3)
+
+    def test_madge_counts_each_import_chain(self):
+        self.assertEqual(metrics.madge_cycles(MADGE_OUT), 2)
+
+    def test_knip_counts_unused_files_and_every_entry_under_each_issue(self):
+        # 2 files, 1 dependency, 2 exports, 1 type.
+        self.assertEqual(metrics.knip_findings(KNIP_OUT), 6)
+
+    def test_jscpd_gives_the_duplicated_tokens_and_their_share(self):
+        self.assertEqual(metrics.jscpd_totals(JSCPD_REPORT), (280, 4))
+
+    def test_the_grimp_script_counts_cycles_and_the_modules_in_them(self):
+        # a <-> b and c -> d -> e -> c are cycles; f imports a and is in none.
+        fake = ("class G:\n"
+                "    edges = {'a': {'b'}, 'b': {'a'}, 'c': {'d'}, 'd': {'e'}, 'e': {'c'}, 'f': {'a'}}\n"
+                "    modules = set(edges)\n"
+                "    def find_modules_directly_imported_by(self, m): return self.edges[m]\n"
+                "def build_graph(package, include_external_packages): return G()\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "grimp.py"), "w") as f:
+                f.write(fake)
+            out = subprocess.run([sys.executable, "-c", metrics.GRIMP_SCRIPT, "app"], capture_output=True,
+                                 text=True, check=True, env={**os.environ, "PYTHONPATH": tmp}).stdout
+
+        self.assertEqual(json.loads(out), {"cycles": 2, "modules": 5})
+
+
+class Semantics(unittest.TestCase):
+    def test_check_fails_a_metric_that_moved_away_from_its_target_in_either_direction(self):
+        cfg = metrics_config(**{"repo.over_cap_files": LOWER, "frontend.coverage": config.Metric(
+            tool="knip", direction="higher")})
+        current = {"metrics": {"repo.over_cap_files": 5, "frontend.coverage": 0.70},
+                   "split_file_coupling": {}, "ignore_lists": {}}
+        baseline = {"metrics": {"repo.over_cap_files": 4, "frontend.coverage": 0.72}}
+
+        self.assertEqual(metrics.check(cfg, current, baseline), [
+            "repo.over_cap_files: 5 is worse than the baseline 4 (target 0)",
+            "frontend.coverage: 0.7 is worse than the baseline 0.72 (target None)",
+        ])
+
+    def test_check_passes_improvements_and_skips_recorded_metrics(self):
+        cfg = metrics_config(**{"repo.over_cap_files": LOWER, "backend.mutation_score": HIGHER})
+        current = {"metrics": {"repo.over_cap_files": 3}, "split_file_coupling": {}, "ignore_lists": {}}
+        baseline = {"metrics": {"repo.over_cap_files": 4, "backend.mutation_score": 0.72}}
+
+        self.assertEqual(metrics.check(cfg, current, baseline), [])
+
+    def test_check_fails_a_dropped_metric_a_grown_ignore_list_and_a_coupled_split(self):
+        cfg = metrics_config()
+        current = {"metrics": {}, "split_file_coupling": {"store": 0.4}, "ignore_lists": {"knip_ignores": 3}}
+        baseline = {"metrics": {"frontend.knip_findings": 10}, "split_file_coupling": {"store": 0.25},
+                    "ignore_lists": {"knip_ignores": 2}}
+
+        self.assertEqual(metrics.check(cfg, current, baseline), [
+            "frontend.knip_findings: not measured",
+            "split group store: co-change coupling 0.4 is above the baseline 0.25",
+            "ignore list knip_ignores: 3 entries, baseline 2; an ignore list never grows",
+        ])
+
+    def test_tighten_moves_only_toward_the_target(self):
+        cfg = metrics_config(**{"a.lower": LOWER, "b.lower": LOWER, "c.higher": config.Metric(
+            tool="knip", direction="higher"), "d.higher": config.Metric(tool="knip", direction="higher")})
+        current = {"commit": "c" * 40, "metrics": {"a.lower": 3, "b.lower": 9, "c.higher": 0.8, "d.higher": 0.5,
+                                                    "e.new": 7},
+                   "detail": {"backend.clone_percent": 3.9}, "split_file_coupling": {"store": 0.5},
+                   "ignore_lists": {"knip_ignores": 1, "vulture_whitelist": 4}}
+        baseline = {"commit": "b" * 40, "measured": "2026-10-20",
+                    "metrics": {"a.lower": 4, "b.lower": 8, "c.higher": 0.7, "d.higher": 0.6, "m.score": 0.72},
+                    "split_file_coupling": {"store": 0.25}, "ignore_lists": {"knip_ignores": 2}}
+
+        tightened = metrics.tighten(cfg, current, baseline)
+
+        self.assertEqual(tightened, {
+            "commit": "c" * 40, "measured": "2026-10-20",
+            "metrics": {"a.lower": 3, "b.lower": 8, "c.higher": 0.8, "d.higher": 0.6, "m.score": 0.72, "e.new": 7},
+            "detail": {"backend.clone_percent": 3.9},
+            "split_file_coupling": {"store": 0.25},
+            "ignore_lists": {"knip_ignores": 1, "vulture_whitelist": 4},
+        })
+
+    def test_record_accepts_progress_and_refuses_a_worse_value(self):
+        cfg = metrics_config(**{"backend.mutation_score": HIGHER, "frontend.mutation_score": HIGHER})
+        baseline = {"metrics": {"backend.mutation_score": 0.72, "frontend.mutation_score": 0.59}}
+
+        refused = metrics.record(cfg, baseline, ["backend.mutation_score=0.75", "frontend.mutation_score=0.58"])
+
+        self.assertEqual(refused, ["frontend.mutation_score: 0.58 is worse than the baseline 0.59; "
+                                   "a baseline value only moves toward its target"])
+        self.assertEqual(baseline["metrics"], {"backend.mutation_score": 0.75, "frontend.mutation_score": 0.59})
+
+    def test_record_refuses_a_measured_metric_and_a_value_that_is_not_a_number(self):
+        cfg = metrics_config(**{"repo.over_cap_files": LOWER, "backend.mutation_score": HIGHER})
+        for pair, message in (("repo.over_cap_files=3", "repo.over_cap_files is not a recorded metric; "
+                                                         "recorded: backend.mutation_score"),
+                              ("backend.mutation_score=nan", "the value must be a finite number"),
+                              ("backend.mutation_score=high", "the value must be a finite number")):
+            with self.subTest(pair=pair):
+                with self.assertRaises(metrics.GateError) as caught:
+                    metrics.record(cfg, {"metrics": {}}, [pair])
+                self.assertIn(message, str(caught.exception))
+
+
+CONFIG = """\
+[metrics]
+baseline = "scripts/metrics-baseline.json"
+node_bin = "tools"
+
+[metrics.metric."repo.over_cap_files"]
+tool = "over_cap"
+target = 0
+
+[metrics.metric."frontend.knip_findings"]
+tool = "knip"
+target = 0
+
+[metrics.metric."backend.mutation_score"]
+tool = "recorded"
+direction = "higher"
+
+[metrics.ignore_list.vulture_whitelist]
+kind = "lines"
+file = "backend/vulture_whitelist.py"
+
+[metrics.ignore_list.knip_ignores]
+kind = "json"
+file = "knip.json"
+keys = ["ignore", "ignoreDependencies"]
+
+[metrics.ignore_list.importlinter_ignores]
+kind = "pattern"
+file = "backend/.importlinter"
+pattern = '^\\s+\\S+\\s*->\\s*\\S+'
+
+[metrics.ignore_list.depcruise_ignores]
+kind = "pattern"
+file = "missing.cjs"
+pattern = "pathNot"
+"""
+
+# A stand-in knip: prints the recorded report and exits 1, as knip does when it finds issues.
+FAKE_KNIP = f"#!/bin/sh\ncat <<'EOF'\n{KNIP_OUT}\nEOF\nexit 1\n"
+
+
+class Commands(RepoCase):
+    def setUp(self):
+        super().setUp()
+        self.write(".repo-gates.toml", CONFIG)
+        self.write("tools/knip", FAKE_KNIP)
+        os.chmod(os.path.join(self.repo, "tools/knip"), stat.S_IRWXU)
+        self.write(".gitattributes", "*.csv -size-cap\n")
+        self.write_bytes("app/big.py", 20_001)
+        self.write_bytes("app/cap.py", 20_000)
+        self.write_bytes("data/rows.csv", 30_000)
+        self.write("backend/vulture_whitelist.py", "# reviewed\n_.legacy\n\n_.hook\n")
+        self.write("knip.json", '{"ignore": ["a.ts"], "ignoreDependencies": ["jscpd", "madge"], "entry": ["x"]}')
+        self.write("backend/.importlinter", "[contract]\nignore_imports =\n    app.a -> app.b\n    app.c -> app.d\n")
+        self.commit()
+
+    def baseline(self) -> dict:
+        with open(os.path.join(self.repo, "scripts/metrics-baseline.json")) as f:
+            return json.load(f)
+
+    def test_measure_prints_every_measured_metric_and_ignore_list(self):
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        measured = json.loads(result.out)
+        self.assertEqual(measured["metrics"], {"repo.over_cap_files": 1, "frontend.knip_findings": 6})
+        self.assertEqual(measured["ignore_lists"], {"vulture_whitelist": 2, "knip_ignores": 3,
+                                                    "importlinter_ignores": 2, "depcruise_ignores": 0})
+        self.assertEqual(len(measured["commit"]), 40)
+
+    def test_measure_out_then_check_passes_and_a_regression_fails(self):
+        self.assertEqual(self.cli("metrics", "measure", "--out", "scripts/metrics-baseline.json").code, 0)
+        self.assertEqual(self.cli("metrics", "check").out.splitlines()[-1], "No metric regressed.")
+
+        self.write_bytes("app/second.py", 25_000)
+        self.write("knip.json", '{"ignore": ["a.ts", "b.ts"], "ignoreDependencies": ["jscpd", "madge"]}')
+        self.commit()
+        result = self.cli("metrics", "check")
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("repo.over_cap_files: 2 (baseline 1, target 0)", result.out)
+        self.assertIn("repo.over_cap_files: 2 is worse than the baseline 1 (target 0)", result.out)
+        self.assertIn("ignore list knip_ignores: 4 entries, baseline 3; an ignore list never grows", result.out)
+
+    def test_tighten_writes_the_improvement(self):
+        self.cli("metrics", "measure", "--out", "scripts/metrics-baseline.json")
+        self.remove("app/big.py")
+
+        result = self.cli("metrics", "tighten")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(self.baseline()["metrics"]["repo.over_cap_files"], 0)
+
+    def test_record_writes_progress_and_leaves_the_baseline_unchanged_on_a_refusal(self):
+        self.write("scripts/metrics-baseline.json", '{"metrics": {"backend.mutation_score": 0.72}}\n')
+
+        self.assertEqual(self.cli("metrics", "record", "backend.mutation_score=0.75").code, 0)
+        refused = self.cli("metrics", "record", "backend.mutation_score=0.7")
+
+        self.assertEqual(refused.code, 1)
+        self.assertEqual(self.baseline()["metrics"], {"backend.mutation_score": 0.75})
+
+    def test_check_without_a_baseline_says_how_to_make_one(self):
+        result = self.cli("metrics", "check")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("no baseline at scripts/metrics-baseline.json; run `repo-gates metrics measure --out "
+                      "scripts/metrics-baseline.json` first", result.err)
+
+    def test_a_failing_tool_is_an_error_with_its_message(self):
+        self.write("tools/knip", "#!/bin/sh\necho 'knip: config error' >&2\nexit 2\n")
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("failed (2)", result.err)
+        self.assertIn("knip: config error", result.err)
+
+    def test_a_metric_with_an_unknown_tool_or_key_is_a_config_error(self):
+        for table, message in (('tool = "pylint"\n', "tool must be one of grimp, vulture"),
+                               ('tool = "grimp"\npackage = "app"\ncount = "edges"\n', "count must be cycles or modules"),
+                               ('tool = "grimp"\npackage = "app"\n', "missing key count"),
+                               ('tool = "knip"\npaths = ["src"]\n', "unknown key paths"),
+                               ('tool = "knip"\ndirection = "up"\n', "direction must be lower or higher")):
+            with self.subTest(table=table):
+                self.write(".repo-gates.toml", f'[metrics]\nbaseline = "b.json"\n[metrics.metric."x"]\n{table}')
+
+                result = self.cli("metrics", "measure")
+
+                self.assertEqual(result.code, 2)
+                self.assertIn(message, result.err)
+
+
+if __name__ == "__main__":
+    unittest.main()

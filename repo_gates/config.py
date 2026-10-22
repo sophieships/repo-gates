@@ -7,6 +7,18 @@
 
     [file_size.allowances]  # files judged to be one unit: path = bytes
 
+    [metrics]               # the architecture-metrics ratchet; see metrics.py
+    baseline = "scripts/metrics-baseline.json"
+    node_bin = "node_modules/.bin"
+
+    [metrics.metric."backend.import_cycles"]   # one table per metric
+    tool = "grimp"          # what measures it, with that tool's keys (METRIC_TOOLS)
+    direction = "lower"     # or "higher": which way is better
+    target = 0              # where the metric should end up; omitted for none
+
+    [metrics.ignore_list.knip_ignores]         # one table per ignore list
+    kind = "json"           # lines, json or pattern, with that kind's keys (IGNORE_KINDS)
+
 A missing file or key takes the default above. Unknown keys are an error, so a typo
 cannot silently fall back to a default. The thresholds and the cap are the same in every
 repo and are set in size.py and file_size.py, not here.
@@ -14,6 +26,7 @@ repo and are set in size.py and file_size.py, not here.
 
 from __future__ import annotations
 
+import os
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -29,11 +42,54 @@ class UnknownKeyError(GateError):
     """A key this version of repo-gates does not read."""
 
 
+# Each metric tool and ignore-list kind: (required keys, optional keys) besides the common ones.
+METRIC_TOOLS = {
+    "grimp": ({"package", "count"}, {"cwd"}),
+    "vulture": ({"paths"}, {"cwd", "min_confidence", "whitelist"}),
+    "jscpd": ({"paths", "format"}, {"cwd", "ignore", "percent"}),
+    "madge": ({"root"}, {"cwd", "extensions", "ts_config"}),
+    "knip": (set(), {"cwd"}),
+    "over_cap": (set(), set()),
+    "recorded": (set(), set()),
+}
+IGNORE_KINDS = {
+    "lines": ({"file"}, set()),
+    "json": ({"file", "keys"}, set()),
+    "pattern": ({"file", "pattern"}, set()),
+}
+OPTION_TYPES = {"paths": list, "keys": list, "min_confidence": int}
+GRIMP_COUNTS = ("cycles", "modules")
+DIRECTIONS = ("lower", "higher")
+
+
+@dataclass(frozen=True)
+class Metric:
+    tool: str
+    direction: str = "lower"
+    target: float | None = None
+    options: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class IgnoreList:
+    kind: str
+    options: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Metrics:
+    baseline: str
+    node_bin: str = "node_modules/.bin"
+    metrics: dict[str, Metric] = field(default_factory=dict)
+    ignore_lists: dict[str, IgnoreList] = field(default_factory=dict)
+
+
 @dataclass(frozen=True)
 class Config:
     version: str | None = None
     notice_only: bool = False
     allowances: dict[str, int] = field(default_factory=dict)
+    metrics: Metrics | None = None
 
 
 def load(rev: str | None) -> Config:
@@ -43,6 +99,17 @@ def load(rev: str | None) -> Config:
     return parse(raw.decode() if raw is not None else "", where)
 
 
+def load_worktree() -> Config:
+    """Read the config in the working tree at the repository root, as the metrics commands do."""
+    root = gitio.text("rev-parse", "--show-toplevel").strip()
+    try:
+        with open(os.path.join(root, PATH)) as f:
+            source = f.read()
+    except FileNotFoundError:
+        source = ""
+    return parse(source, PATH)
+
+
 def parse(source: str, where: str = PATH) -> Config:
     try:
         data = tomllib.loads(source)
@@ -50,7 +117,7 @@ def parse(source: str, where: str = PATH) -> Config:
         raise GateError(f"{where}: {exc}") from exc
     size = _table(data, "size", where)
     file_size = _table(data, "file_size", where)
-    _known(data, {"version", "size", "file_size"}, where)
+    _known(data, {"version", "size", "file_size", "metrics"}, where)
     _known(size, {"notice_only"}, f"{where} [size]")
     _known(file_size, {"allowances"}, f"{where} [file_size]")
 
@@ -60,7 +127,8 @@ def parse(source: str, where: str = PATH) -> Config:
     notice_only = size.get("notice_only", False)
     if not isinstance(notice_only, bool):
         raise GateError(f"{where}: size.notice_only must be true or false")
-    return Config(version=version, notice_only=notice_only, allowances=_allowances(file_size, where))
+    return Config(version=version, notice_only=notice_only, allowances=_allowances(file_size, where),
+                  metrics=_metrics(data, where))
 
 
 def _table(data: dict, key: str, where: str) -> dict:
@@ -82,3 +150,63 @@ def _allowances(file_size: dict, where: str) -> dict[str, int]:
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise GateError(f"{where} [file_size.allowances]: {path} must be a positive integer, got {value!r}")
     return dict(allowances)
+
+
+def _metrics(data: dict, where: str) -> Metrics | None:
+    if "metrics" not in data:
+        return None
+    table = _table(data, "metrics", where)
+    file, where = where, f"{where} [metrics]"
+    _known(table, {"baseline", "node_bin", "metric", "ignore_list"}, where)
+    baseline, node_bin = table.get("baseline"), table.get("node_bin", "node_modules/.bin")
+    if not isinstance(baseline, str) or not baseline:
+        raise GateError(f"{where}: baseline must be the path of the baseline JSON file")
+    if not isinstance(node_bin, str):
+        raise GateError(f"{where}: node_bin must be a path")
+    metrics = {}
+    for name, spec in _table(table, "metric", where).items():
+        at = f'{file} [metrics.metric."{name}"]'
+        tool = _kind(spec, "tool", METRIC_TOOLS, at)
+        options = _options(spec, METRIC_TOOLS[tool], {"tool", "direction", "target"}, at)
+        direction, target = spec.get("direction", "lower"), spec.get("target")
+        if direction not in DIRECTIONS:
+            raise GateError(f"{at}: direction must be lower or higher, got {direction!r}")
+        if target is not None and (isinstance(target, bool) or not isinstance(target, (int, float))):
+            raise GateError(f"{at}: target must be a number, got {target!r}")
+        if tool == "grimp" and options["count"] not in GRIMP_COUNTS:
+            raise GateError(f"{at}: count must be cycles or modules, got {options['count']!r}")
+        metrics[name] = Metric(tool=tool, direction=direction, target=target, options=options)
+    ignore_lists = {}
+    for name, spec in _table(table, "ignore_list", where).items():
+        at = f'{file} [metrics.ignore_list."{name}"]'
+        kind = _kind(spec, "kind", IGNORE_KINDS, at)
+        ignore_lists[name] = IgnoreList(kind=kind, options=_options(spec, IGNORE_KINDS[kind], {"kind"}, at))
+    return Metrics(baseline=baseline, node_bin=node_bin, metrics=metrics, ignore_lists=ignore_lists)
+
+
+def _kind(spec: object, key: str, kinds: dict, where: str) -> str:
+    if not isinstance(spec, dict):
+        raise GateError(f"{where}: must be a table")
+    value = spec.get(key)
+    if value not in kinds:
+        raise GateError(f"{where}: {key} must be one of {', '.join(kinds)}, got {value!r}")
+    return value
+
+
+def _options(spec: dict, keys: tuple[set[str], set[str]], common: set[str], where: str) -> dict:
+    required, optional = keys
+    _known(spec, required | optional | common, where)
+    missing = sorted(required - set(spec))
+    if missing:
+        raise GateError(f"{where}: missing key {', '.join(missing)}")
+    options = {key: value for key, value in spec.items() if key not in common}
+    for key, value in options.items():
+        kind = OPTION_TYPES.get(key, str)
+        if kind is list:
+            ok = isinstance(value, list) and value and all(isinstance(v, str) for v in value)
+        else:
+            ok = isinstance(value, kind) and not isinstance(value, bool)
+        if not ok:
+            want = {list: "a list of strings", int: "an integer", str: "a string"}[kind]
+            raise GateError(f"{where}: {key} must be {want}, got {value!r}")
+    return options

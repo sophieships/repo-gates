@@ -295,6 +295,10 @@ direction = "higher"
 kind = "json"
 file = "knip.json"
 keys = ["ignore"]
+
+[metrics.ignore_list.vulture_whitelist]
+kind = "lines"
+file = "vulture_whitelist.py"
 """
 
 
@@ -339,23 +343,58 @@ class MetricsGuard(RepoCase):
         self.assertEqual(result.code, 0)
         self.assertEqual(result.out, "The gates did not loosen.\n")
 
-    def test_any_edit_to_an_ignore_list_file_needs_ratchet_loosen(self):
-        # Two entries moved under a key the count does not read look like a removal.
+    def ignore_files(self, knip: str, whitelist: str) -> None:
         self.adopted_metrics()
         with self.on_main():
-            self.write("knip.json", '{"ignore": ["a.ts", "b.ts"]}\n')
-        self.write("knip.json", '{"ignore": ["a.ts"], "ignoreFiles": ["b.ts"]}\n')
-        self.write("scripts/metrics-baseline.json", baseline(knip=1))
+            self.write("knip.json", '{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n')
+            self.write("vulture_whitelist.py", "_.legacy_hook\n_.old_export\n")
+        self.write("knip.json", knip)
+        self.write("vulture_whitelist.py", whitelist)
         self.commit()
+
+    def test_deleting_ignore_entries_passes(self):
+        self.ignore_files('{"ignore": [\n  "b.ts"\n]}\n', "_.old_export\n")
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
+    def test_adding_one_ignore_line_needs_ratchet_loosen(self):
+        self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts",\n  "c.ts"\n]}\n', "_.legacy_hook\n_.old_export\n")
 
         refused = self.guard()
-        self.assertEqual(refused.code, 1)
-        self.assertIn("ignore list knip_ignores: knip.json changed", refused.out)
 
-        self.remove("knip.json")
-        self.commit()
-        self.assertIn("ignore list knip_ignores: knip.json changed", self.guard().out)
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list knip_ignores: knip.json adds or changes lines", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_joining_two_entries_onto_one_line_needs_ratchet_loosen(self):
+        # The lines count falls from 2 to 1 while both names stay whitelisted.
+        self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n', "_.legacy_hook; _.old_export\n")
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py adds or changes lines", result.out)
+
+    def test_a_deletion_that_breaks_a_json_ignore_list_is_an_error(self):
+        self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n', "_.legacy_hook\n_.old_export\n")
+
+        result = self.guard(["ratchet-loosen"])
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("knip.json is not JSON", result.err)
+
+    def test_removing_an_ignore_list_file_needs_ratchet_loosen(self):
+        self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n', "")
+        self.remove("vulture_whitelist.py")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py removed", result.out)
 
     def test_flipping_a_direction_is_judged_by_the_base_direction(self):
         self.adopted_metrics()
@@ -381,6 +420,7 @@ class MetricsGuard(RepoCase):
         self.assertEqual(result.code, 1)
         for line in ("metric definition removed: backend.mutation_score",
                      "ignore list definition removed: knip_ignores",
+                     "ignore list definition removed: vulture_whitelist",
                      "metric backend.mutation_score: 0.72 -> None", "ignore_lists knip_ignores: 2 -> None"):
             self.assertIn(line, result.out)
 

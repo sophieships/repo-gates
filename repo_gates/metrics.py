@@ -30,7 +30,7 @@ import tempfile
 from pathlib import Path
 
 from . import file_size, gitio
-from .config import Config, Metric, Metrics
+from .config import Config, IgnoreList, Metric, Metrics
 from .gitio import GateError
 
 PYTHON = ("uv", "run", "--no-sync", "python")
@@ -190,13 +190,17 @@ def split_file_coupling(groups: dict[str, list[str]]) -> dict[str, float]:
 def ignore_list_size(root: Path, kind: str, options: dict) -> int:
     """Count the entries of one ignore list; a missing file has none."""
     path = root / options["file"]
-    if not path.exists():
-        return 0
-    text = path.read_text()
+    return count_entries(kind, options, path.read_text()) if path.exists() else 0
+
+
+def count_entries(kind: str, options: dict, text: str) -> int:
     if kind == "lines":
         return sum(1 for line in text.splitlines() if line.strip() and not line.startswith("#"))
     if kind == "json":
-        data = json.loads(text)
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            raise GateError(f"{options['file']} is not JSON: {exc}") from exc
         return sum(len(data.get(key, [])) for key in options["keys"])
     return len(re.findall(options["pattern"], text, re.MULTILINE))
 
@@ -339,12 +343,8 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
         for name in sorted(before):
             if after.get(name) != before[name]:
                 found.append(f"{label} definition {'changed' if name in after else 'removed'}: {name}")
-    # A count read from text cannot tell a reformat or a broader rule from a removal, so any
-    # edit to an ignore-list file is loosening.
     for name, il in sorted(old.metrics.ignore_lists.items()):
-        path = il.options["file"]
-        if gitio.read_file(merge_base, path) != gitio.read_file(head, path):
-            found.append(f"ignore list {name}: {path} changed")
+        found += _ignore_file_loosenings(name, il, merge_base, head)
     base = _baseline_at(merge_base, old.metrics.baseline)
     now = _baseline_at(head, new.metrics.baseline)
     for key, value in base.get("metrics", {}).items():
@@ -360,6 +360,27 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
             if after is None or after > value:
                 found.append(f"{section} {name}: {value} -> {after}")
     return found
+
+
+def _ignore_file_loosenings(name: str, il: IgnoreList, merge_base: str, head: str) -> list[str]:
+    """An edit to an ignore-list file passes only when it deletes lines and its count does
+    not rise: a count read from text cannot tell a reformat (two entries joined on one
+    line) or a broader rule from a removal, but deleting lines cannot hide one."""
+    path = il.options["file"]
+    before, after = gitio.read_file(merge_base, path), gitio.read_file(head, path)
+    if before == after:
+        return []
+    if after is None:
+        return [f"ignore list {name}: {path} removed"]
+    numstat = gitio.text("diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv",
+                         merge_base, head, "--", path).split()
+    if before is None or not numstat or numstat[0] != "0":
+        return [f"ignore list {name}: {path} adds or changes lines"]
+    old_count = count_entries(il.kind, il.options, before.decode(errors="replace"))
+    new_count = count_entries(il.kind, il.options, after.decode(errors="replace"))
+    if new_count > old_count:
+        return [f"ignore list {name}: {path} entries {old_count} -> {new_count}"]
+    return []
 
 
 def _baseline_at(rev: str, path: str) -> dict:

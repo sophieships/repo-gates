@@ -442,6 +442,46 @@ class MetricsGuard(RepoCase):
         self.assertIn("metric definition added for a baselined key: backend.vulture_findings", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
+    def test_deleting_the_quotes_around_whitelist_text_needs_ratchet_loosen(self):
+        # The text between the quotes becomes live names for vulture while the count falls.
+        self.adopted_metrics()
+        with self.on_main():
+            self.write("vulture_whitelist.py", '_.legacy_hook\n"""\n_.old_export\n"""\n')
+        self.write("vulture_whitelist.py", "_.legacy_hook\n_.old_export\n")
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py deletes a line holding a quote "
+                      "or backslash", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_changing_a_byte_that_does_not_decode_needs_ratchet_loosen(self):
+        self.adopted_metrics()
+        with self.on_main():
+            self.write_raw("vulture_whitelist.py", b"_.legacy_hook\n_.old\xff\n")
+        self.write_raw("vulture_whitelist.py", b"_.legacy_hook\n_.old\xfe\n")
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py adds or changes lines", refused.out)
+
+    def test_splitting_a_line_at_a_form_feed_needs_ratchet_loosen(self):
+        # str.splitlines() splits at \x0c, so the old comparison read this as a deletion.
+        self.adopted_metrics()
+        with self.on_main():
+            self.write("vulture_whitelist.py", "_.legacy_hook\n# old\x0c_.old_export\n")
+        self.write("vulture_whitelist.py", "_.legacy_hook\n# old\n_.old_export\n")
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py adds or changes lines", refused.out)
+
     def adopting_with_a_baseline_on_main(self, head_baseline: str) -> None:
         with self.on_main():
             self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')

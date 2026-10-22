@@ -27,6 +27,7 @@ import os
 import re
 import subprocess
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from . import file_size, gitio
@@ -380,11 +381,14 @@ def _adoption_loosenings(new: Config, merge_base: str, head: str) -> list[str]:
 
 
 def _ignore_file_loosenings(name: str, il: IgnoreList, merge_base: str, head: str) -> list[str]:
-    """An edit to a lines list passes only when it deletes lines: its new lines must be
-    the old ones with some removed. Every line of a lines list is an entry, a blank or a
-    comment, so such an edit can only drop entries. A json or pattern file can also hold
-    rules (a scoping key, a forbidden module) whose deletion widens what is ignored while
-    the count stays put, so any edit to one is loosening."""
+    """An edit to a lines list passes only when it deletes lines and none of the deleted
+    lines holds a quote or a backslash. Lines are compared as bytes split at newlines, so
+    a changed byte that does not decode, or a split at another line break, is a change.
+    Deleting a line without quotes or backslashes cannot change which text is a string,
+    so it can only drop entries; deleting the quotes around text in a Python whitelist
+    would turn that text into live names. A json or pattern file can also hold rules (a
+    scoping key, a forbidden module) whose deletion widens what is ignored while the
+    count stays put, so any edit to one is loosening."""
     path = il.options["file"]
     before, after = gitio.read_file(merge_base, path), gitio.read_file(head, path)
     if before == after:
@@ -393,13 +397,18 @@ def _ignore_file_loosenings(name: str, il: IgnoreList, merge_base: str, head: st
         return [f"ignore list {name}: {path} removed"]
     if il.kind != "lines":
         return [f"ignore list {name}: {path} changed; any edit to a {il.kind} ignore list needs the label"]
-    if before is None or not _deletes_only(before.decode(errors="replace").splitlines(),
-                                           after.decode(errors="replace").splitlines()):
+    if before is None:
         return [f"ignore list {name}: {path} adds or changes lines"]
+    old_lines, new_lines = before.split(b"\n"), after.split(b"\n")
+    if not _deletes_only(old_lines, new_lines):
+        return [f"ignore list {name}: {path} adds or changes lines"]
+    deleted = Counter(old_lines) - Counter(new_lines)
+    if any(byte in line for line in deleted for byte in (b"'", b'"', b"\\")):
+        return [f"ignore list {name}: {path} deletes a line holding a quote or backslash"]
     return []
 
 
-def _deletes_only(before: list[str], after: list[str]) -> bool:
+def _deletes_only(before: list[bytes], after: list[bytes]) -> bool:
     """Whether after is before with some lines removed and the rest in order."""
     remaining = iter(before)
     return all(line in remaining for line in after)

@@ -102,6 +102,12 @@ class RepoCase(unittest.TestCase):
         with open(target, "w") as f:
             f.write(content)
 
+    def write_raw(self, path: str, content: bytes) -> None:
+        target = os.path.join(self.repo, path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as f:
+            f.write(content)
+
     def write_bytes(self, path: str, size: int) -> None:
         self.write(path, "x" * (size - 1) + "\n")
 

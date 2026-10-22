@@ -105,7 +105,18 @@ class Guard(RepoCase):
 
         self.assertEqual(result.code, 2)
         self.assertIn("[size]: unknown key block;", result.err)
-        self.assertIn("in a pull request of its own under the current pin", result.err)
+        self.assertIn("under the pin main has now, then move the pin.", result.err)
+
+    def test_a_base_config_that_does_not_parse_is_an_error_without_upgrade_advice(self):
+        self.adopted("[size\n")
+        self.write("app/x.py", "x = 1\n")
+        self.commit()
+
+        result = self.guard(["ratchet-loosen"])
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("Expected ']' at the end of a table declaration", result.err)
+        self.assertNotIn("move the pin", result.err)
 
     def test_a_failed_label_lookup_is_an_error(self):
         self.adopted()

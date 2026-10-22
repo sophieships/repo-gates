@@ -28,7 +28,6 @@ import re
 from . import config as config_module
 from . import classes, file_size, github, gitio
 from .config import Config
-from .gitio import GateError
 
 LABEL = "ratchet-loosen"
 ACTION = "sophieships/repo-gates"
@@ -228,10 +227,10 @@ def run(base: str, head: str, pr_number: int | None) -> int:
     merge_base = gitio.merge_base(base, head)
     try:
         old = config_module.load(merge_base)
-    except GateError as exc:
-        raise GateError(f"{exc}\nThat is the base branch's config. Delete each key this repo-gates "
-                        "version does not accept in a pull request of its own under the current pin, "
-                        "then move the pin.") from exc
+    except config_module.UnknownKeyError as exc:
+        raise gitio.GateError(f"{exc}\nThat is the base branch's config. Delete each key this "
+                              "repo-gates version does not accept in a pull request of its own, "
+                              "under the pin main has now, then move the pin.") from exc
     new = config_module.load(head)
     old_steps, new_steps = workflow_steps(merge_base), workflow_steps(head)
     errors = pin_errors(new, new_steps)

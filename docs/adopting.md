@@ -120,7 +120,8 @@ Add the action to the workflow that produces the repo's aggregate required check
   means changing both in one pull request, and that pull request needs Sophie's
   `ratchet-loosen` label: the guard treats any pin change as new rule code. The new
   version's guard also parses main's config, so first delete any key it no longer
-  accepts, in a pull request of its own under the current pin.
+  accepts, in a pull request of its own under the pin main has now. That pull request
+  needs `ratchet-loosen` too if it deletes a value tighter than the default.
 - Do not add `if:`, `continue-on-error:` or anything else inside the repo-gates step
   after adoption; the guard refuses any edit inside that step without `ratchet-loosen`.
   Settle the step's final form in the adoption pull request.

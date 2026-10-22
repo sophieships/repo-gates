@@ -25,6 +25,10 @@ PATH = ".repo-gates.toml"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
+class UnknownKeyError(GateError):
+    """A key this version of repo-gates does not read."""
+
+
 @dataclass(frozen=True)
 class Config:
     version: str | None = None
@@ -69,7 +73,7 @@ def _table(data: dict, key: str, where: str) -> dict:
 def _known(table: dict, keys: set[str], where: str) -> None:
     unknown = sorted(set(table) - keys)
     if unknown:
-        raise GateError(f"{where}: unknown key {', '.join(unknown)}; known: {', '.join(sorted(keys))}")
+        raise UnknownKeyError(f"{where}: unknown key {', '.join(unknown)}; known: {', '.join(sorted(keys))}")
 
 
 def _allowances(file_size: dict, where: str) -> dict[str, int]:

@@ -121,19 +121,6 @@ class Guard(RepoCase):
         self.assertEqual(result.code, 0)
         self.assertEqual(result.out, "The gates did not loosen.\n")
 
-    def test_removing_a_ceiling_from_a_file_already_over_it_is_refused(self):
-        # Without the ceiling the file may stay at 31,000 bytes; with it, the file must shrink.
-        self.adopted('[file_size.ceilings]\n"app/a.py" = 30000\n')
-        with self.on_main():
-            self.write_bytes("app/a.py", 31_000)
-        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
-        self.commit()
-
-        result = self.guard()
-
-        self.assertEqual(result.code, 1)
-        self.assertIn("file limit removed: app/a.py is 31,000 bytes, over the cap", result.out)
-
     def test_a_ceiling_moved_to_a_renamed_path_needs_ratchet_loosen(self):
         self.adopted('[file_size.ceilings]\n"app/old.py" = 34000\n')
         with self.on_main():

@@ -5,7 +5,8 @@ A file at or under the cap passes. A file over it:
 - with an allowance (a file judged to be one unit) passes up to the allowance, which
   counts at most ALLOWANCE_MAX bytes;
 - else fails when it is new or crossed the cap in this change;
-- else, with a ceiling, passes up to the ceiling, which has no maximum;
+- else, with a ceiling, fails when it is over the ceiling and grew. A ceiling has no
+  maximum, and a file already over a ceiling set too low is held to its size;
 - else fails when it grew.
 
 A renamed file is compared with its size under its old name, or is new if its old
@@ -13,7 +14,7 @@ path was skipped.
 
 Allowances and ceilings come from the change's own .repo-gates.toml; `repo-gates guard`
 refuses a pull request that adds or raises one. `repo-gates file-size --ceilings` lowers
-the ceilings to the files' sizes (ceilings.py). Paths marked binary, -diff,
+each ceiling to its file's size + 4,000 bytes (ceilings.py). Paths marked binary, -diff,
 linguist-generated, linguist-vendored or -size-cap are skipped.
 """
 
@@ -112,7 +113,7 @@ def failures(before: str, after: str | None, config: Config) -> list[tuple[str, 
         elif old <= CAP:
             found.append((path, size, f"was {old:,} bytes"))
         elif kind == "ceiling":
-            if size > limit:
+            if size > limit and size > old:
                 found.append((path, size, f"ceiling {limit:,} bytes"))
         elif size > old:
             found.append((path, size, f"was {old:,} bytes"))

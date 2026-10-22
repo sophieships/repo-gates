@@ -122,6 +122,23 @@ class FileSize(RepoCase):
         self.assertEqual(result.code, 1)
         self.assertIn("app/legacy.py: 52,692 bytes, 1 lines (ceiling 52,691 bytes)", result.out)
 
+    def test_a_file_over_a_ceiling_set_too_low_may_shrink_or_stay_but_not_grow(self):
+        with self.on_main():
+            self.write_bytes("app/legacy.py", 30_000)
+            self.write_bytes("app/same.py", 30_000)
+            self.write(".repo-gates.toml", '[file_size.ceilings]\n"app/legacy.py" = 10000\n"app/same.py" = 25000\n')
+        self.write_bytes("app/legacy.py", 29_000)
+        self.write("app/same.py", "y" * 29_999 + "\n")
+        self.commit()
+        self.assertEqual(self.cap().code, 0)
+
+        self.write_bytes("app/legacy.py", 30_001)
+        self.commit()
+        result = self.cap()
+        self.assertEqual(result.code, 1)
+        self.assertIn("app/legacy.py: 30,001 bytes, 1 lines (ceiling 10,000 bytes)", result.out)
+        self.assertNotIn("app/same.py", result.out)
+
     def test_a_ceiling_does_not_pass_a_new_file_or_one_crossing_the_cap(self):
         with self.on_main():
             self.write_bytes("app/crossing.py", 19_000)

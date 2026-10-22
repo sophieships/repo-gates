@@ -21,12 +21,15 @@ it without the `ratchet-loosen` label.
 
 from __future__ import annotations
 
+import codecs
+import io
 import json
 import math
 import os
 import re
 import subprocess
 import tempfile
+import tokenize
 from collections import Counter
 from pathlib import Path
 
@@ -385,7 +388,9 @@ def _ignore_file_loosenings(name: str, il: IgnoreList, merge_base: str, head: st
     so it can only drop entries; deleting the quotes around text in a Python whitelist
     would turn that text into live names. A json or pattern file can also hold rules (a
     scoping key, a forbidden module) whose deletion widens what is ignored while the
-    count stays put, so any edit to one is loosening."""
+    count stays put, so any edit to one is loosening. A lines file that declares a source
+    encoding other than utf-8 or ascii can spell a quote or a newline in other bytes, so
+    any edit to one is loosening too."""
     path = il.options["file"]
     before, after = gitio.read_file(merge_base, path), gitio.read_file(head, path)
     if before == after:
@@ -396,6 +401,11 @@ def _ignore_file_loosenings(name: str, il: IgnoreList, merge_base: str, head: st
         return [f"ignore list {name}: {path} changed; any edit to a {il.kind} ignore list needs the label"]
     if before is None:
         return [f"ignore list {name}: {path} adds or changes lines"]
+    for text in (before, after):
+        encoding = _source_encoding(text)
+        if encoding not in ("utf-8", "utf-8-sig", "ascii"):
+            return [f"ignore list {name}: {path} is not utf-8 source ({encoding}); "
+                    "any edit to it needs the label"]
     old_lines, new_lines = before.split(b"\n"), after.split(b"\n")
     if not _deletes_only(old_lines, new_lines):
         return [f"ignore list {name}: {path} adds or changes lines"]
@@ -403,6 +413,15 @@ def _ignore_file_loosenings(name: str, il: IgnoreList, merge_base: str, head: st
     if any(byte in line for line in deleted for byte in (b"'", b'"', b"\\")):
         return [f"ignore list {name}: {path} deletes a line holding a quote or backslash"]
     return []
+
+
+def _source_encoding(text: bytes) -> str:
+    """The codec Python reads text in as source, by its PEP 263 declaration, or why
+    Python cannot read the declaration (an unknown encoding, say)."""
+    try:
+        return codecs.lookup(tokenize.detect_encoding(io.BytesIO(text).readline)[0]).name
+    except SyntaxError as exc:
+        return str(exc)
 
 
 def _deletes_only(before: list[bytes], after: list[bytes]) -> bool:

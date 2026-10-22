@@ -417,8 +417,9 @@ lists once per repo. Say so in the pull request body and list the baseline value
 After that, adding a metric that the baseline does not hold, or an ignore list, needs
 no label. Changing or removing a metric's definition, moving a value away from its
 target, or adding or changing a line in an ignore list's file needs `ratchet-loosen`.
-Deleting entries, blanks or comments from a `lines` list does not; any edit to a `json`
-ignore list (`knip.json`) or a `pattern` list does.
+Deleting entries, blanks or comments from a `lines` list does not, unless the file
+declares a source encoding other than utf-8 or ascii; any edit to a `json` ignore list
+(`knip.json`) or a `pattern` list does.
 
 fermplot moves to it in one pull request. It puts its metric set (backend
 `cwd = "backend"` and `package = "app"`, `node_bin = "frontend/node_modules/.bin"`, its

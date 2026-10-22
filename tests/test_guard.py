@@ -482,6 +482,50 @@ class MetricsGuard(RepoCase):
         self.assertEqual(refused.code, 1)
         self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py adds or changes lines", refused.out)
 
+    UTF7_WHITELIST = b"# -*- coding: utf-7 -*-\n_.legacy_hook\n+ACIAIgAi-\n_.old_export\n+ACIAIgAi-\n"
+
+    def assert_whitelist_edit_needs_ratchet_loosen(self, before: bytes, after: bytes, reason: str) -> None:
+        self.adopted_metrics()
+        with self.on_main():
+            self.write_raw("vulture_whitelist.py", before)
+        self.write_raw("vulture_whitelist.py", after)
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn(f"ignore list vulture_whitelist: vulture_whitelist.py is not utf-8 source ({reason}); "
+                      "any edit to it needs the label", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_deleting_an_encoded_quote_line_from_a_utf7_whitelist_needs_ratchet_loosen(self):
+        # Under utf-7, +ACIAIgAi- is """, so the deleted line holds quotes Python reads
+        # and no quote byte.
+        self.assert_whitelist_edit_needs_ratchet_loosen(
+            self.UTF7_WHITELIST, b"# -*- coding: utf-7 -*-\n_.legacy_hook\n_.old_export\n+ACIAIgAi-\n", "utf-7")
+
+    def test_deleting_the_utf7_declaration_needs_ratchet_loosen(self):
+        # Without the declaration the file is utf-8 and the encoded quotes are gone.
+        self.assert_whitelist_edit_needs_ratchet_loosen(
+            self.UTF7_WHITELIST, self.UTF7_WHITELIST.split(b"\n", 1)[1], "utf-7")
+
+    def test_deleting_a_line_from_a_whitelist_declaring_an_unknown_encoding_needs_ratchet_loosen(self):
+        self.assert_whitelist_edit_needs_ratchet_loosen(
+            b"# coding: no-such-codec\n_.legacy_hook\n_.old_export\n", b"# coding: no-such-codec\n_.old_export\n",
+            "unknown encoding: no-such-codec")
+
+    def test_deleting_a_line_from_a_whitelist_declaring_utf8_passes(self):
+        self.adopted_metrics()
+        with self.on_main():
+            self.write("vulture_whitelist.py", "# -*- coding: UTF_8 -*-\n_.legacy_hook\n_.old_export\n")
+        self.write("vulture_whitelist.py", "# -*- coding: UTF_8 -*-\n_.old_export\n")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
     def test_moving_the_baseline_or_changing_node_bin_needs_ratchet_loosen(self):
         self.adopted_metrics()
         moved = METRICS.replace('baseline = "scripts/metrics-baseline.json"',

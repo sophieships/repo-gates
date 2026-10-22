@@ -193,9 +193,11 @@ uses. A pull request that adds `[metrics]` needs the label, so Sophie reviews ea
 repo's first baseline. An edit to a `lines` list passes only when it deletes lines
 and leaves the rest in order, and no deleted line holds a quote or a backslash; deleting
 the quotes around text in a Python whitelist would turn that text into live names. The
-lines are compared as bytes split at newlines. A `json` or `pattern` file can hold rules beside
-its counted entries, such as a scoping key or a forbidden module, and deleting one widens
-what it ignores, so any edit to one needs the label.
+lines are compared as bytes split at newlines, so any edit to a `lines` file that declares
+a source encoding other than utf-8 or ascii (`# -*- coding: utf-7 -*-`, say) needs the
+label: there a quote or a newline can be spelled in other bytes. A `json` or `pattern`
+file can hold rules beside its counted entries, such as a scoping key or a forbidden
+module, and deleting one widens what it ignores, so any edit to one needs the label.
 Adding a metric that the baseline does not hold, or an ignore list, passes.
 
 ## Config: `.repo-gates.toml`

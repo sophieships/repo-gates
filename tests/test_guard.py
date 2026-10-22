@@ -339,6 +339,24 @@ class MetricsGuard(RepoCase):
         self.assertEqual(result.code, 0)
         self.assertEqual(result.out, "The gates did not loosen.\n")
 
+    def test_any_edit_to_an_ignore_list_file_needs_ratchet_loosen(self):
+        # Two entries moved under a key the count does not read look like a removal.
+        self.adopted_metrics()
+        with self.on_main():
+            self.write("knip.json", '{"ignore": ["a.ts", "b.ts"]}\n')
+        self.write("knip.json", '{"ignore": ["a.ts"], "ignoreFiles": ["b.ts"]}\n')
+        self.write("scripts/metrics-baseline.json", baseline(knip=1))
+        self.commit()
+
+        refused = self.guard()
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list knip_ignores: knip.json changed", refused.out)
+
+        self.remove("knip.json")
+        self.commit()
+        self.assertIn("ignore list knip_ignores: knip.json changed", self.guard().out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
     def test_flipping_a_direction_is_judged_by_the_base_direction(self):
         self.adopted_metrics()
         self.write(".repo-gates.toml", f'version = "{PIN_A}"\n' + METRICS.replace(

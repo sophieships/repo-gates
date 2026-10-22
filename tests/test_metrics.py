@@ -255,6 +255,16 @@ class Commands(RepoCase):
         self.assertEqual(refused.code, 1)
         self.assertEqual(self.baseline()["metrics"], {"backend.mutation_score": 0.75})
 
+    def test_a_missing_ignore_list_the_baseline_counts_is_an_error(self):
+        self.write("scripts/metrics-baseline.json", '{"ignore_lists": {"vulture_whitelist": 2, "depcruise_ignores": 0}}')
+        self.remove("backend/vulture_whitelist.py")
+
+        result = self.cli("metrics", "check")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("ignore list vulture_whitelist: backend/vulture_whitelist.py is missing, but the baseline "
+                      "counts 2 entries", result.err)
+
     def test_check_without_a_baseline_says_how_to_make_one(self):
         result = self.cli("metrics", "check")
 

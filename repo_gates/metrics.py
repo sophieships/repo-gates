@@ -210,9 +210,22 @@ def measure(root: Path, config: Metrics, baseline: dict | None) -> dict:
         "detail": measurer.detail,
         "split_groups": groups,
         "split_file_coupling": split_file_coupling(groups),
-        "ignore_lists": {name: ignore_list_size(root, il.kind, il.options)
-                         for name, il in config.ignore_lists.items()},
+        "ignore_lists": ignore_list_sizes(root, config, baseline or {}),
     }
+
+
+def ignore_list_sizes(root: Path, config: Metrics, baseline: dict) -> dict[str, int]:
+    """Count every ignore list. A missing file counts 0 only when the baseline has no
+    entries for it, so deleting a list cannot pass for emptying it."""
+    counts = {}
+    for name, il in config.ignore_lists.items():
+        base = baseline.get("ignore_lists", {}).get(name)
+        if base and not (root / il.options["file"]).exists():
+            raise GateError(f"ignore list {name}: {il.options['file']} is missing, but the baseline counts "
+                            f"{base} entries; restore it, or drop its count from the baseline, which "
+                            "needs ratchet-loosen")
+        counts[name] = ignore_list_size(root, il.kind, il.options)
+    return counts
 
 
 def worse(config: Metrics, key: str, value: float, base: float) -> bool:
@@ -303,7 +316,8 @@ def parse_baseline(text: str, where: str) -> dict:
 
 
 def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str]:
-    """Return one line per way head's metrics config or baseline is looser than merge_base's.
+    """Return one line per way head's metrics config, baseline or ignore lists are looser
+    than merge_base's.
 
     Directions come from the merge base's config, so a change cannot flip a metric's
     direction to make a regression look like progress. Adding a metric or an ignore list
@@ -323,6 +337,12 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
         for name in sorted(before):
             if after.get(name) != before[name]:
                 found.append(f"{label} definition {'changed' if name in after else 'removed'}: {name}")
+    # A count read from text cannot tell a reformat or a broader rule from a removal, so any
+    # edit to an ignore-list file is loosening.
+    for name, il in sorted(old.metrics.ignore_lists.items()):
+        path = il.options["file"]
+        if gitio.read_file(merge_base, path) != gitio.read_file(head, path):
+            found.append(f"ignore list {name}: {path} changed")
     base = _baseline_at(merge_base, old.metrics.baseline)
     now = _baseline_at(head, new.metrics.baseline)
     for key, value in base.get("metrics", {}).items():

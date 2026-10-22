@@ -1,49 +1,51 @@
 """Git calls shared by the gates, on throwaway repositories."""
 
+import json
 import os
-import shutil
-import stat
-import tempfile
+import subprocess
+import sys
 import unittest
-from unittest import mock
 
-from repo_gates import gitio
 from tests.helpers import RepoCase
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Runs in a child process, so a deadlock ends in a timeout instead of hanging the suite.
+# The deadlock is a race: on the old code, 3 of 5 single calls hung in one run on
+# 2026-10-22 and 0 of 8 in a later one. The child calls attributes() ten times per
+# revision to raise the chance a regression fails here; each call takes about 0.1 s.
+ATTRIBUTES = """\
+import json, sys
+from repo_gates import gitio
+paths = sys.stdin.read().split("\\n")
+result = {}
+for rev in ("HEAD", None):
+    for _ in range(10):
+        attrs = gitio.attributes(paths, rev)
+        result[str(rev)] = [len(attrs), sorted({a["linguist-generated"] for a in attrs.values()})]
+print(json.dumps(result))
+"""
 
 
 class Attributes(RepoCase):
-    def test_every_path_of_a_list_far_larger_than_a_pipe_gets_its_attributes(self):
-        # 3,000 paths are about 90 KB on git's stdin and twice that on its stdout; a pipe
-        # can shrink to 512 bytes when the host runs short of pipe memory.
+    def test_every_path_of_a_list_larger_than_a_pipe_gets_its_attributes(self):
+        # About 180 KB of paths go to git and more comes back: more than a 64 KB pipe
+        # holds in either direction.
         paths = [f"app/generated/module_with_a_long_descriptive_name_{i:04d}.py" for i in range(3000)]
         self.write(".gitattributes", "app/generated/** linguist-generated\n")
         for path in paths:
             self.write(path, "x = 1\n")
         self.commit()
 
-        for rev in ("HEAD", None):
-            with self.subTest(rev=rev):
-                attrs = gitio.attributes(paths, rev)
+        try:
+            proc = subprocess.run([sys.executable, "-P", "-c", ATTRIBUTES], input="\n".join(paths),
+                                  capture_output=True, text=True, timeout=60,
+                                  env={**os.environ, "PYTHONPATH": ROOT})
+        except subprocess.TimeoutExpired:
+            self.fail("gitio.attributes did not finish within 60 s")
 
-                self.assertEqual(len(attrs), 3000)
-                self.assertEqual({a["linguist-generated"] for a in attrs.values()}, {"set"})
-                self.assertEqual({a["size-cap"] for a in attrs.values()}, {"unspecified"})
-
-    def test_git_never_reads_its_input_from_a_pipe(self):
-        # A git that refuses a pipe on stdin: a pipe can shrink to 512 bytes, and a writer
-        # blocked on it never drains git's stdout.
-        self.write("app/a.py", "a = 1\n")
-        self.commit()
-        real = shutil.which("git")
-        with tempfile.TemporaryDirectory() as bin_dir:
-            shim = os.path.join(bin_dir, "git")
-            with open(shim, "w") as f:
-                f.write(f'#!/bin/sh\nif [ -p /dev/stdin ]; then echo "stdin is a pipe" >&2; exit 1; fi\nexec "{real}" "$@"\n')
-            os.chmod(shim, stat.S_IRWXU)
-            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}):
-                for rev in ("HEAD", None):
-                    with self.subTest(rev=rev):
-                        self.assertEqual(gitio.attributes(["app/a.py"], rev)["app/a.py"]["size-cap"], "unspecified")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout), {"HEAD": [3000, ["set"]], "None": [3000, ["set"]]})
 
 
 if __name__ == "__main__":

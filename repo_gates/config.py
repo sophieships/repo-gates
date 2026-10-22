@@ -183,7 +183,13 @@ def _metrics(data: dict, where: str) -> Metrics | None:
     for name, spec in _table(table, "ignore_list", where).items():
         at = f'{file} [metrics.ignore_list."{name}"]'
         kind = _kind(spec, "kind", IGNORE_KINDS, at)
-        ignore_lists[name] = IgnoreList(kind=kind, options=_options(spec, IGNORE_KINDS[kind], {"kind"}, at))
+        options = _options(spec, IGNORE_KINDS[kind], {"kind"}, at)
+        if kind == "pattern":
+            try:
+                re.compile(options["pattern"])
+            except re.error as exc:
+                raise GateError(f"{at}: pattern is not a valid regular expression: {exc}") from exc
+        ignore_lists[name] = IgnoreList(kind=kind, options=options)
     return Metrics(baseline=baseline, node_bin=node_bin, metrics=metrics, ignore_lists=ignore_lists)
 
 
@@ -191,7 +197,7 @@ def _kind(spec: object, key: str, kinds: dict, where: str) -> str:
     if not isinstance(spec, dict):
         raise GateError(f"{where}: must be a table")
     value = spec.get(key)
-    if value not in kinds:
+    if not isinstance(value, str) or value not in kinds:
         raise GateError(f"{where}: {key} must be one of {', '.join(kinds)}, got {value!r}")
     return value
 

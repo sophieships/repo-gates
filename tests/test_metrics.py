@@ -310,6 +310,18 @@ class Commands(RepoCase):
         self.assertEqual(result.code, 2)
         self.assertIn("could not read the output of jscpd", result.err)
 
+    def test_an_ignore_list_with_a_bad_kind_or_pattern_is_a_config_error(self):
+        for table, message in (('kind = "pattern"\nfile = "f"\npattern = "(app"\n',
+                                "pattern is not a valid regular expression"),
+                               ('kind = ["lines"]\nfile = "f"\n', "kind must be one of lines, json, pattern")):
+            with self.subTest(table=table):
+                self.write(".repo-gates.toml", f'[metrics]\nbaseline = "b.json"\n[metrics.ignore_list.x]\n{table}')
+
+                result = self.cli("metrics", "measure")
+
+                self.assertEqual(result.code, 2)
+                self.assertIn(message, result.err)
+
     def test_a_metric_with_an_unknown_tool_or_key_is_a_config_error(self):
         for table, message in (('tool = "pylint"\n', "tool must be one of grimp, vulture"),
                                ('tool = "grimp"\npackage = "app"\ncount = "edges"\n', "count must be cycles or modules"),
@@ -317,7 +329,9 @@ class Commands(RepoCase):
                                ('tool = "grimp"\npackage = "app.core"\ncount = "cycles"\n',
                                 "package must be a top-level package name"),
                                ('tool = "knip"\npaths = ["src"]\n', "unknown key paths"),
-                               ('tool = "knip"\ndirection = "up"\n', "direction must be lower or higher")):
+                               ('tool = "knip"\ndirection = "up"\n', "direction must be lower or higher"),
+                               ('tool = ["knip"]\n', "tool must be one of grimp, vulture"),
+                               ('tool = { name = "knip" }\n', "tool must be one of grimp, vulture")):
             with self.subTest(table=table):
                 self.write(".repo-gates.toml", f'[metrics]\nbaseline = "b.json"\n[metrics.metric."x"]\n{table}')
 

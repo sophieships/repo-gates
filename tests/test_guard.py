@@ -1,5 +1,6 @@
 """repo-gates guard on throwaway repositories."""
 
+import json
 import unittest
 
 from tests.helpers import FakeGitHub, RepoCase
@@ -276,6 +277,98 @@ class Guard(RepoCase):
         self.commit()
 
         self.assertEqual(self.guard().code, 0)
+
+
+METRICS = """
+[metrics]
+baseline = "scripts/metrics-baseline.json"
+
+[metrics.metric."repo.over_cap_files"]
+tool = "over_cap"
+target = 0
+
+[metrics.metric."backend.mutation_score"]
+tool = "recorded"
+direction = "higher"
+
+[metrics.ignore_list.knip_ignores]
+kind = "json"
+file = "knip.json"
+keys = ["ignore"]
+"""
+
+
+def baseline(over_cap: int = 186, mutation: float = 0.72, knip: int = 2, **extra) -> str:
+    return json.dumps({"metrics": {"repo.over_cap_files": over_cap, "backend.mutation_score": mutation},
+                       "ignore_lists": {"knip_ignores": knip}, **extra}, indent=1) + "\n"
+
+
+class MetricsGuard(RepoCase):
+    guard = Guard.guard
+
+    def adopted_metrics(self, **values) -> None:
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}')
+            self.write(".github/workflows/ci.yml", workflow(PIN_A))
+            self.write("scripts/metrics-baseline.json", baseline(**values))
+
+    def test_a_loosened_baseline_needs_ratchet_loosen(self):
+        self.adopted_metrics(split_groups={"store": ["a.py", "b.py"]})
+        self.write("scripts/metrics-baseline.json", baseline(over_cap=187, mutation=0.70, knip=3))
+        self.commit()
+
+        refused = self.guard()
+        self.assertEqual(refused.code, 1)
+        for line in ("metric repo.over_cap_files: 186 -> 187", "metric backend.mutation_score: 0.72 -> 0.7",
+                     "ignore_lists knip_ignores: 2 -> 3", "split_groups store: changed or dropped"):
+            self.assertIn(line, refused.out)
+
+        allowed = self.guard(["ratchet-loosen"])
+        self.assertEqual(allowed.code, 0)
+        self.assertIn("allowed by the `ratchet-loosen` label", allowed.out)
+
+    def test_a_tightened_baseline_or_a_new_metric_passes(self):
+        self.adopted_metrics()
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}\n'
+                                       '[metrics.metric."frontend.knip_findings"]\ntool = "knip"\n')
+        self.write("scripts/metrics-baseline.json", baseline(over_cap=180, mutation=0.75, knip=1))
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
+    def test_flipping_a_direction_is_judged_by_the_base_direction(self):
+        self.adopted_metrics()
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n' + METRICS.replace(
+            'tool = "over_cap"\n', 'tool = "over_cap"\ndirection = "higher"\n'))
+        self.write("scripts/metrics-baseline.json", baseline(over_cap=200))
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("metric definition changed: repo.over_cap_files", result.out)
+        self.assertIn("metric repo.over_cap_files: 186 -> 200", result.out)
+
+    def test_dropping_a_metric_or_the_metrics_table_is_refused(self):
+        self.adopted_metrics()
+        dropped = METRICS.split('[metrics.metric."backend.mutation_score"]')[0]
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{dropped}')
+        self.write("scripts/metrics-baseline.json", json.dumps({"metrics": {"repo.over_cap_files": 186}}))
+        self.commit()
+
+        result = self.guard()
+        self.assertEqual(result.code, 1)
+        for line in ("metric definition removed: backend.mutation_score",
+                     "ignore list definition removed: knip_ignores",
+                     "metric backend.mutation_score: 0.72 -> None", "ignore_lists knip_ignores: 2 -> None"):
+            self.assertIn(line, result.out)
+
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+        self.commit()
+        self.assertIn("[metrics] removed from .repo-gates.toml", self.guard().out)
 
 
 if __name__ == "__main__":

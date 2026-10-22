@@ -21,16 +21,12 @@ it without the `ratchet-loosen` label.
 
 from __future__ import annotations
 
-import codecs
-import io
 import json
 import math
 import os
 import re
 import subprocess
 import tempfile
-import tokenize
-from collections import Counter
 from pathlib import Path
 
 from . import file_size, gitio
@@ -381,53 +377,16 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
 
 
 def _ignore_file_loosenings(name: str, il: IgnoreList, merge_base: str, head: str) -> list[str]:
-    """An edit to a lines list passes only when it deletes lines and none of the deleted
-    lines holds a quote or a backslash. Lines are compared as bytes split at newlines, so
-    a changed byte that does not decode, or a split at another line break, is a change.
-    Deleting a line without quotes or backslashes cannot change which text is a string,
-    so it can only drop entries; deleting the quotes around text in a Python whitelist
-    would turn that text into live names. A json or pattern file can also hold rules (a
-    scoping key, a forbidden module) whose deletion widens what is ignored while the
-    count stays put, so any edit to one is loosening. A lines file that declares a source
-    encoding other than utf-8 or ascii can spell a quote or a newline in other bytes, so
-    any edit to one is loosening too."""
+    """Any edit to an ignore list's file is loosening, deletions included. Deleting lines
+    from a Python whitelist can turn the text that remains into live names, and a json or
+    pattern file holds rules beside its counted entries."""
     path = il.options["file"]
     before, after = gitio.read_file(merge_base, path), gitio.read_file(head, path)
     if before == after:
         return []
     if after is None:
         return [f"ignore list {name}: {path} removed"]
-    if il.kind != "lines":
-        return [f"ignore list {name}: {path} changed; any edit to a {il.kind} ignore list needs the label"]
-    if before is None:
-        return [f"ignore list {name}: {path} adds or changes lines"]
-    for text in (before, after):
-        encoding = _source_encoding(text)
-        if encoding not in ("utf-8", "utf-8-sig", "ascii"):
-            return [f"ignore list {name}: {path} is not utf-8 source ({encoding}); "
-                    "any edit to it needs the label"]
-    old_lines, new_lines = before.split(b"\n"), after.split(b"\n")
-    if not _deletes_only(old_lines, new_lines):
-        return [f"ignore list {name}: {path} adds or changes lines"]
-    deleted = Counter(old_lines) - Counter(new_lines)
-    if any(byte in line for line in deleted for byte in (b"'", b'"', b"\\")):
-        return [f"ignore list {name}: {path} deletes a line holding a quote or backslash"]
-    return []
-
-
-def _source_encoding(text: bytes) -> str:
-    """The codec Python reads text in as source, by its PEP 263 declaration, or why
-    Python cannot read the declaration (an unknown encoding, say)."""
-    try:
-        return codecs.lookup(tokenize.detect_encoding(io.BytesIO(text).readline)[0]).name
-    except SyntaxError as exc:
-        return str(exc)
-
-
-def _deletes_only(before: list[bytes], after: list[bytes]) -> bool:
-    """Whether after is before with some lines removed and the rest in order."""
-    remaining = iter(before)
-    return all(line in remaining for line in after)
+    return [f"ignore list {name}: {path} changed; any edit to an ignore list's file needs the label"]
 
 
 def _baseline_at(rev: str, path: str) -> dict:

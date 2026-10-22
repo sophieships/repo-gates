@@ -357,13 +357,30 @@ class MetricsGuard(RepoCase):
         self.write("vulture_whitelist.py", whitelist)
         self.commit()
 
-    def test_deleting_entries_from_a_line_per_entry_list_passes(self):
+    def test_deleting_an_entry_from_a_line_per_entry_list_needs_ratchet_loosen(self):
         self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n', "_.old_export\n")
 
-        result = self.guard()
+        refused = self.guard()
 
-        self.assertEqual(result.code, 0)
-        self.assertEqual(result.out, "The gates did not loosen.\n")
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py changed; any edit to an ignore "
+                      "list's file needs the label", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_deleting_the_braces_of_an_f_string_in_a_whitelist_needs_ratchet_loosen(self):
+        # Before, _.new_hook is text inside the f-string; after, it is an attribute load
+        # vulture counts as a use. Every edit only deletes lines.
+        self.adopted_metrics()
+        with self.on_main():
+            self.write("vulture_whitelist.py", 'f"""\n{\n0\n}\n+ _.new_hook\n{\n0\n}\n"""\n')
+        self.write("vulture_whitelist.py", 'f"""\n{\n0\n+ _.new_hook\n}\n"""\n')
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py changed; any edit to an ignore "
+                      "list's file needs the label", refused.out)
 
     def test_adding_one_ignore_line_needs_ratchet_loosen(self):
         self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n', "_.legacy_hook\n_.old_export\n_.new_hook\n")
@@ -371,7 +388,8 @@ class MetricsGuard(RepoCase):
         refused = self.guard()
 
         self.assertEqual(refused.code, 1)
-        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py adds or changes lines", refused.out)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py changed; any edit to an ignore "
+                      "list's file needs the label", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
     def test_joining_two_entries_onto_one_line_needs_ratchet_loosen(self):
@@ -381,7 +399,8 @@ class MetricsGuard(RepoCase):
         result = self.guard()
 
         self.assertEqual(result.code, 1)
-        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py adds or changes lines", result.out)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py changed; any edit to an ignore "
+                      "list's file needs the label", result.out)
 
     def test_deleting_lines_from_a_json_ignore_list_needs_ratchet_loosen(self):
         # Deleting a line of a structured file can widen what it ignores (a scoping key, say).
@@ -390,21 +409,9 @@ class MetricsGuard(RepoCase):
         refused = self.guard()
 
         self.assertEqual(refused.code, 1)
-        self.assertIn("ignore list knip_ignores: knip.json changed; any edit to a json ignore list "
+        self.assertIn("ignore list knip_ignores: knip.json changed; any edit to an ignore list's file "
                       "needs the label", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
-
-    def test_deleting_comment_and_blank_lines_from_a_line_list_passes(self):
-        self.adopted_metrics()
-        with self.on_main():
-            self.write("vulture_whitelist.py", "# kept for the plugin API\n_.legacy_hook\n\n_.old_export\n")
-        self.write("vulture_whitelist.py", "_.legacy_hook\n_.old_export\n")
-        self.commit()
-
-        result = self.guard()
-
-        self.assertEqual(result.code, 0)
-        self.assertEqual(result.out, "The gates did not loosen.\n")
 
     def test_deleting_a_rule_line_from_a_pattern_ignore_list_needs_ratchet_loosen(self):
         # The count of exception lines stays 1, but app.web is no longer a forbidden module.
@@ -419,8 +426,8 @@ class MetricsGuard(RepoCase):
         refused = self.guard()
 
         self.assertEqual(refused.code, 1)
-        self.assertIn("ignore list layer_exceptions: .importlinter changed; any edit to a pattern ignore list "
-                      "needs the label", refused.out)
+        self.assertIn("ignore list layer_exceptions: .importlinter changed; any edit to an ignore list's "
+                      "file needs the label", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
     def test_defining_a_baselined_metric_needs_ratchet_loosen(self):
@@ -441,90 +448,6 @@ class MetricsGuard(RepoCase):
         self.assertEqual(refused.code, 1)
         self.assertIn("metric definition added for a baselined key: backend.vulture_findings", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
-
-    def test_deleting_the_quotes_around_whitelist_text_needs_ratchet_loosen(self):
-        # The text between the quotes becomes live names for vulture while the count falls.
-        self.adopted_metrics()
-        with self.on_main():
-            self.write("vulture_whitelist.py", '_.legacy_hook\n"""\n_.old_export\n"""\n')
-        self.write("vulture_whitelist.py", "_.legacy_hook\n_.old_export\n")
-        self.commit()
-
-        refused = self.guard()
-
-        self.assertEqual(refused.code, 1)
-        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py deletes a line holding a quote "
-                      "or backslash", refused.out)
-        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
-
-    def test_changing_a_byte_that_does_not_decode_needs_ratchet_loosen(self):
-        self.adopted_metrics()
-        with self.on_main():
-            self.write_raw("vulture_whitelist.py", b"_.legacy_hook\n_.old\xff\n")
-        self.write_raw("vulture_whitelist.py", b"_.legacy_hook\n_.old\xfe\n")
-        self.commit()
-
-        refused = self.guard()
-
-        self.assertEqual(refused.code, 1)
-        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py adds or changes lines", refused.out)
-
-    def test_splitting_a_line_at_a_form_feed_needs_ratchet_loosen(self):
-        # str.splitlines() splits at \x0c, so the old comparison read this as a deletion.
-        self.adopted_metrics()
-        with self.on_main():
-            self.write("vulture_whitelist.py", "_.legacy_hook\n# old\x0c_.old_export\n")
-        self.write("vulture_whitelist.py", "_.legacy_hook\n# old\n_.old_export\n")
-        self.commit()
-
-        refused = self.guard()
-
-        self.assertEqual(refused.code, 1)
-        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py adds or changes lines", refused.out)
-
-    UTF7_WHITELIST = b"# -*- coding: utf-7 -*-\n_.legacy_hook\n+ACIAIgAi-\n_.old_export\n+ACIAIgAi-\n"
-
-    def assert_whitelist_edit_needs_ratchet_loosen(self, before: bytes, after: bytes, reason: str) -> None:
-        self.adopted_metrics()
-        with self.on_main():
-            self.write_raw("vulture_whitelist.py", before)
-        self.write_raw("vulture_whitelist.py", after)
-        self.commit()
-
-        refused = self.guard()
-
-        self.assertEqual(refused.code, 1)
-        self.assertIn(f"ignore list vulture_whitelist: vulture_whitelist.py is not utf-8 source ({reason}); "
-                      "any edit to it needs the label", refused.out)
-        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
-
-    def test_deleting_an_encoded_quote_line_from_a_utf7_whitelist_needs_ratchet_loosen(self):
-        # Under utf-7, +ACIAIgAi- is """, so the deleted line holds quotes Python reads
-        # and no quote byte.
-        self.assert_whitelist_edit_needs_ratchet_loosen(
-            self.UTF7_WHITELIST, b"# -*- coding: utf-7 -*-\n_.legacy_hook\n_.old_export\n+ACIAIgAi-\n", "utf-7")
-
-    def test_deleting_the_utf7_declaration_needs_ratchet_loosen(self):
-        # Without the declaration the file is utf-8 and the encoded quotes are gone.
-        self.assert_whitelist_edit_needs_ratchet_loosen(
-            self.UTF7_WHITELIST, self.UTF7_WHITELIST.split(b"\n", 1)[1], "utf-7")
-
-    def test_deleting_a_line_from_a_whitelist_declaring_an_unknown_encoding_needs_ratchet_loosen(self):
-        self.assert_whitelist_edit_needs_ratchet_loosen(
-            b"# coding: no-such-codec\n_.legacy_hook\n_.old_export\n", b"# coding: no-such-codec\n_.old_export\n",
-            "unknown encoding: no-such-codec")
-
-    def test_deleting_a_line_from_a_whitelist_declaring_utf8_passes(self):
-        self.adopted_metrics()
-        with self.on_main():
-            self.write("vulture_whitelist.py", "# -*- coding: UTF_8 -*-\n_.legacy_hook\n_.old_export\n")
-        self.write("vulture_whitelist.py", "# -*- coding: UTF_8 -*-\n_.old_export\n")
-        self.commit()
-
-        result = self.guard()
-
-        self.assertEqual(result.code, 0)
-        self.assertEqual(result.out, "The gates did not loosen.\n")
 
     def test_moving_the_baseline_or_changing_node_bin_needs_ratchet_loosen(self):
         self.adopted_metrics()

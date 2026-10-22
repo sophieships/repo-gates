@@ -410,7 +410,8 @@ without `ratchet-loosen`.
 
 The adoption pull request adds `[metrics]` to the config; adding a metric is not a
 loosening, so it needs no label. Changing or removing a metric's definition later, or
-moving a value away from its target, needs `ratchet-loosen`.
+moving a value away from its target, or editing an ignore list's file (removing entries
+included), needs `ratchet-loosen`.
 
 fermplot moves to it by putting its metric set (backend `cwd = "backend"` and
 `package = "app"`, `node_bin = "frontend/node_modules/.bin"`, its four ignore lists as

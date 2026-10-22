@@ -155,8 +155,8 @@ metric (a mutation score) and refuses a value worse than the baseline. The comma
 from the repository root and read the working tree's config.
 
 Each metric names a tool. repo-gates runs it from the repository's environment and
-installs none of them: Python tools with `uv run --no-sync python` in the metric's
-`cwd`, Node tools from `node_bin` (default `node_modules/.bin`).
+installs none of them: Python tools with `uv run --no-sync python -P` in the metric's
+`cwd` (`-P` keeps a module in the repository from replacing the tool), Node tools from `node_bin` (default `node_modules/.bin`).
 
 | `tool` | Counts | Keys (required, then optional) |
 |---|---|---|
@@ -171,13 +171,16 @@ installs none of them: Python tools with `uv run --no-sync python` in the metric
 Every metric also takes `direction` (`lower`, the default, or `higher`) and `target`.
 An ignore list is counted by `kind`: `lines` (non-blank lines not starting with `#`),
 `json` (the entries under `keys`) or `pattern` (matches of a multiline regex), always
-from `file`; a missing file counts 0. Split groups live in the baseline's
+from `file`. A missing file counts 0 when the baseline has no entries for it, and is an
+error otherwise. Split groups live in the baseline's
 `split_groups` (`name: [paths]`); each one's coupling is the share of the last 400
 non-merge commits touching the group that touch more than one of its files.
 
 The guard refuses, without `ratchet-loosen`, a baseline value moved away from its
 target (judged by the merge base's direction) or dropped, a split group changed or
-dropped, an ignore list grown, and a change to or removal of a metric, an ignore list,
+dropped, an ignore list grown, any edit to an ignore list's file (a count read from text
+cannot tell a reformat or a broader rule from a removal), and a change to or removal of
+a metric, an ignore list,
 `baseline`, `node_bin` or the `[metrics]` table. Adding a metric or an ignore list
 passes.
 

@@ -3,16 +3,14 @@
 A file at or under the cap passes. A file over it:
 
 - with an allowance (a file judged to be one unit) passes up to the allowance, which
-  counts at most allowance_max bytes;
-- else with a ceiling (a file that was over the cap when ceilings began) passes up to
-  the ceiling;
+  counts at most ALLOWANCE_MAX bytes;
 - else fails when it is new, crossed the cap in this change, or grew.
 
 A renamed file is compared with its size under its old name, or is new if its old
 path was skipped.
 
-Limits come from the change's own .repo-gates.toml; `repo-gates guard` refuses a pull
-request that loosens them. Paths marked binary, -diff, linguist-generated,
+Allowances come from the change's own .repo-gates.toml; `repo-gates guard` refuses a
+pull request that raises one. Paths marked binary, -diff, linguist-generated,
 linguist-vendored or -size-cap are skipped.
 """
 
@@ -21,6 +19,9 @@ from __future__ import annotations
 from . import classes, gitio
 from .config import Config
 from .messages import NO_SHRINK
+
+CAP = 20_000
+ALLOWANCE_MAX = 37_000
 
 ADVICE = f"""
 Split each file before committing. {NO_SHRINK}
@@ -46,8 +47,8 @@ generated file takes linguist-generated in .gitattributes instead. Do not use
 
 A file that is one unit, where every part changes for the same reason and a split would
 scatter it, may instead get an entry under [file_size.allowances] in .repo-gates.toml of
-at most {{allowance_max:,}} bytes. Say in the pull request why it is one unit. CI refuses
-the pull request until Sophie applies the ratchet-loosen label. Never raise a ceiling."""
+at most {ALLOWANCE_MAX:,} bytes. Say in the pull request why it is one unit. CI refuses
+the pull request until Sophie applies the ratchet-loosen label."""
 
 
 def changed_paths(before: str, after: str | None) -> list[tuple[str, str]]:
@@ -74,11 +75,9 @@ def is_skipped(attrs: dict[str, str]) -> bool:
     return classes.is_generated(attrs) or attrs.get("size-cap") == "unset"
 
 
-def limits(config: Config) -> dict[str, tuple[int, str]]:
-    """Return {path: (bytes, "allowance" or "ceiling")}; an allowance overrides a ceiling."""
-    allowed = {p: (n, "ceiling") for p, n in config.ceilings.items()}
-    allowed.update({p: (min(n, config.allowance_max), "allowance") for p, n in config.allowances.items()})
-    return allowed
+def limits(config: Config) -> dict[str, int]:
+    """Return {path: bytes} for each allowance, counted at most ALLOWANCE_MAX."""
+    return {path: min(n, ALLOWANCE_MAX) for path, n in config.allowances.items()}
 
 
 def failures(before: str, after: str | None, config: Config) -> list[tuple[str, int, str]]:
@@ -92,19 +91,18 @@ def failures(before: str, after: str | None, config: Config) -> list[tuple[str, 
         if is_skipped(attrs.get(path, {})):
             continue
         size = gitio.blob_size(after, path)
-        if size is None or size <= config.cap:
+        if size is None or size <= CAP:
             continue
         if path in allowed:
-            limit, kind = allowed[path]
-            if size > limit:
-                found.append((path, size, f"{kind} {limit:,} bytes"))
+            if size > allowed[path]:
+                found.append((path, size, f"allowance {allowed[path]:,} bytes"))
             continue
         # A file renamed from an exempt path was never held to the cap: it is new to it.
         exempt_source = source != path and is_skipped(source_attrs.get(source, {}))
         old = None if exempt_source else gitio.blob_size(before, source)
         if old is None:
             found.append((path, size, "new file"))
-        elif old <= config.cap or size > old:
+        elif old <= CAP or size > old:
             found.append((path, size, f"was {old:,} bytes"))
     return found
 
@@ -112,11 +110,11 @@ def failures(before: str, after: str | None, config: Config) -> list[tuple[str, 
 def run(before: str, after: str | None, config: Config) -> int:
     found = failures(before, after, config)
     if not found:
-        print(f"No changed file is over its limit (cap {config.cap:,} bytes).")
+        print(f"No changed file is over its limit (cap {CAP:,} bytes).")
         return 0
-    print(f"File size cap: {config.cap:,} bytes, about {config.cap // 37:,} lines.\n")
+    print(f"File size cap: {CAP:,} bytes, about {CAP // 37:,} lines.\n")
     for path, size, why in found:
         lines = (gitio.read_file(after, path) or b"").count(b"\n")
         print(f"  {path}: {size:,} bytes, {lines:,} lines ({why})")
-    print(ADVICE.format(allowance_max=config.allowance_max))
+    print(ADVICE)
     return 1

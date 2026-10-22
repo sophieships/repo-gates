@@ -2,10 +2,9 @@
 
 Compares head with merge-base(base, head). Loosening is any of:
 
-- a raised threshold, cap or allowance maximum in .repo-gates.toml, or notice_only
-  turned on;
-- a file's limit raised: its allowance, else its ceiling, else the cap, for every
-  path named in either config (deleting an allowance under a higher ceiling raises it);
+- notice_only turned on in .repo-gates.toml;
+- a file's limit raised: its allowance, else the cap, for every path named in either
+  config;
 - a file at head that is production, or inside the file-size cap, under the merge
   base's attributes and is not under head's (a rule added, removed or reordered);
 - a .gitattributes rule added that sets size-class (other than production), binary,
@@ -47,24 +46,20 @@ LOOSE_STATES = {
 
 def config_loosenings(old: Config, new: Config) -> list[str]:
     found = []
-    for name in ("checkpoint", "block", "cap", "allowance_max"):
-        before, after = getattr(old, name), getattr(new, name)
-        if after > before:
-            found.append(f"{name} raised: {before:,} -> {after:,}")
     if new.notice_only and not old.notice_only:
         found.append("size.notice_only turned on")
     old_limits, new_limits = file_size.limits(old), file_size.limits(new)
     for path in sorted(old_limits.keys() | new_limits.keys()):
-        before, after = _file_limit(old, old_limits, path), _file_limit(new, new_limits, path)
+        before, after = _file_limit(old_limits, path), _file_limit(new_limits, path)
         if after > before:
             found.append(f"file limit raised: {path} {before:,} -> {after:,} bytes")
     return found
 
 
-def _file_limit(config: Config, limits: dict[str, tuple[int, str]], path: str) -> int:
-    """The most bytes path may have: its allowance, else its ceiling, else the cap. A file
-    at or under the cap always passes, so a limit below the cap counts as the cap."""
-    return max(limits.get(path, (config.cap, ""))[0], config.cap)
+def _file_limit(limits: dict[str, int], path: str) -> int:
+    """The most bytes path may have: its allowance, else the cap. A file at or under the
+    cap always passes, so an allowance below the cap counts as the cap."""
+    return max(limits.get(path, file_size.CAP), file_size.CAP)
 
 
 def _split_rule(line: str) -> tuple[str, list[str]] | None:
@@ -208,10 +203,10 @@ def pin_errors(new: Config, steps: list[tuple[str, str, str]]) -> list[str]:
 def loosenings(old: Config, new: Config, merge_base: str, head: str,
                old_steps: list, new_steps: list) -> list[str]:
     found = config_loosenings(old, new)
-    # Without an allowance or ceiling, an over-cap file is held only to its old size.
+    # Without an allowance, an over-cap file is held only to its old size.
     for path in sorted(file_size.limits(old).keys() - file_size.limits(new).keys()):
         size = gitio.blob_size(head, path)
-        if size is not None and size > new.cap:
+        if size is not None and size > file_size.CAP:
             found.append(f"file limit removed: {path} is {size:,} bytes, over the cap")
     found += [f".gitattributes rule added: {rule}" for rule in sorted(attribute_rules(head) - attribute_rules(merge_base))]
     found += path_class_changes(merge_base, head)
@@ -230,7 +225,13 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str,
 
 def run(base: str, head: str, pr_number: int | None) -> int:
     merge_base = gitio.merge_base(base, head)
-    old, new = config_module.load(merge_base), config_module.load(head)
+    try:
+        old = config_module.load(merge_base)
+    except config_module.UnknownKeyError as exc:
+        raise gitio.GateError(f"{exc}\nThat is the base branch's config. Delete each key this "
+                              "repo-gates version does not accept in a pull request of its own, "
+                              "under the pin main has now, then move the pin.") from exc
+    new = config_module.load(head)
     old_steps, new_steps = workflow_steps(merge_base), workflow_steps(head)
     errors = pin_errors(new, new_steps)
     found = loosenings(old, new, merge_base, head, old_steps, new_steps)

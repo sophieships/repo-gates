@@ -70,20 +70,36 @@ def python(*args: str) -> list[str]:
     return [*PYTHON, "-P", *args]
 
 
-def run_tool(cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (0,), silent: str | None = None) -> str:
-    """Run a measuring tool and return its stdout; any other exit code is an error. When
-    silent names the tool, anything it writes to stderr is an error too: vulture reports
-    a file it cannot parse there, skips the file and exits as though it had read it."""
+def run_tool(tool: str, cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (0,), silent: bool = False) -> str:
+    """Run a measuring tool and return its stdout, which must be UTF-8; any other exit code
+    is an error. When silent is set, anything the tool writes to stderr is an error too:
+    vulture reports a file it cannot parse there, skips the file and exits as though it
+    had read it."""
     try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace")
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True)
     except FileNotFoundError as exc:
         raise GateError(f"{cmd[0]} is not installed; install the repository's analysis tools first") from exc
+    stderr = proc.stderr.decode(errors="replace")[-4000:]
     if proc.returncode not in ok_codes:
-        raise GateError(f"{' '.join(cmd[:5])} failed ({proc.returncode}) in {cwd}:\n{proc.stderr[-4000:]}")
+        raise GateError(f"{' '.join(cmd[:5])} failed ({proc.returncode}) in {cwd}:\n{stderr}")
     if silent and proc.stderr:
-        raise GateError(f"{silent} wrote to stderr in {cwd}; it skips a file it cannot parse, so its count "
-                        f"would be low:\n{proc.stderr[-4000:]}")
-    return proc.stdout
+        raise GateError(f"{tool} wrote to stderr in {cwd}; it skips a file it cannot parse, so its count "
+                        f"would be low:\n{stderr}")
+    return utf8(tool, proc.stdout)
+
+
+def utf8(tool: str, raw: bytes) -> str:
+    try:
+        return raw.decode()
+    except UnicodeDecodeError as exc:
+        raise GateError(f"could not read the output of {tool}: it is not UTF-8 ({exc})") from exc
+
+
+def tool_json(tool: str, out: str):
+    try:
+        return json.loads(out)
+    except ValueError as exc:
+        raise GateError(f"could not read the output of {tool}: {exc}") from exc
 
 
 class Measurer:
@@ -101,21 +117,16 @@ class Measurer:
         return str(self.root / self.config.node_bin / tool)
 
     def value(self, metric: Metric) -> int:
-        try:
-            return self._measure(metric)
-        except (ValueError, OSError) as exc:
-            raise GateError(f"could not read the output of {metric.tool} in {self._cwd(metric)}: {exc}") from exc
-
-    def _measure(self, metric: Metric) -> int:
         tool, options, cwd = metric.tool, metric.options, self._cwd(metric)
         if tool == "grimp":
             key = (cwd, options["package"])
             if key not in self._grimp:
-                self._grimp[key] = json.loads(run_tool(python("-c", GRIMP_SCRIPT, options["package"]), cwd))
+                out = run_tool("grimp", python("-c", GRIMP_SCRIPT, options["package"]), cwd)
+                self._grimp[key] = tool_json("grimp", out)
             return self._grimp[key][options["count"]]
         if tool == "vulture":
-            return vulture_findings(run_tool(self._vulture_cmd(metric, cwd), cwd, ok_codes=(0, 3),
-                                                     silent="vulture"))
+            return vulture_findings(run_tool("vulture", self._vulture_cmd(metric, cwd), cwd, ok_codes=(0, 3),
+                                             silent=True))
         if tool == "jscpd":
             tokens, percent = self._jscpd(metric, cwd)
             if "percent" in options:
@@ -125,9 +136,10 @@ class Measurer:
             cmd = [self._bin("madge"), "--extensions", options.get("extensions", "ts,tsx")]
             if "ts_config" in options:
                 cmd += ["--ts-config", options["ts_config"]]
-            return madge_cycles(run_tool([*cmd, "--circular", "--json", options["root"]], cwd, ok_codes=(0, 1)))
+            cmd += ["--circular", "--json", options["root"]]
+            return madge_cycles(run_tool("madge", cmd, cwd, ok_codes=(0, 1)))
         if tool == "knip":
-            return knip_findings(run_tool([self._bin("knip"), "--no-config-hints", "--reporter", "json"],
+            return knip_findings(run_tool("knip", [self._bin("knip"), "--no-config-hints", "--reporter", "json"],
                                           cwd, ok_codes=(0, 1)))
         if tool == "over_cap":
             return over_cap_files(self.root)
@@ -148,9 +160,12 @@ class Measurer:
                    "--format", options["format"], "--reporters", "json", "--output", tmp]
             if "ignore" in options:
                 cmd += ["--ignore", options["ignore"]]
-            run_tool([*cmd, *options["paths"]], cwd)
-            report = (Path(tmp) / "jscpd-report.json").read_text()
-        return jscpd_totals(report)
+            run_tool("jscpd", [*cmd, *options["paths"]], cwd)
+            try:
+                report = (Path(tmp) / "jscpd-report.json").read_bytes()
+            except FileNotFoundError as exc:
+                raise GateError(f"could not read the output of jscpd: {exc}") from exc
+        return jscpd_totals(utf8("jscpd", report))
 
 
 def vulture_findings(out: str) -> int:
@@ -160,18 +175,18 @@ def vulture_findings(out: str) -> int:
 
 def jscpd_totals(report: str) -> tuple[int, float]:
     """Return the duplicated token count and percentage from jscpd's JSON report."""
-    total = json.loads(report)["statistics"]["total"]
+    total = tool_json("jscpd", report)["statistics"]["total"]
     return total["duplicatedTokens"], total["percentageTokens"]
 
 
 def madge_cycles(out: str) -> int:
     """madge --circular --json prints a list of import chains."""
-    return len(json.loads(out))
+    return len(tool_json("madge", out))
 
 
 def knip_findings(out: str) -> int:
     """Count every unused file and every entry under each issue knip reports."""
-    report = json.loads(out)
+    report = tool_json("knip", out)
     count = len(report.get("files", []))
     for issue in report.get("issues", []):
         for value in issue.values():

@@ -173,6 +173,9 @@ def _metrics(data: dict, where: str) -> Metrics | None:
             raise GateError(f"{at}: direction must be lower or higher, got {direction!r}")
         if target is not None and (isinstance(target, bool) or not isinstance(target, (int, float))):
             raise GateError(f"{at}: target must be a number, got {target!r}")
+        # find_spec on a dotted name imports, and so runs, its parent packages.
+        if tool == "grimp" and not options["package"].isidentifier():
+            raise GateError(f"{at}: package must be a top-level package name, got {options['package']!r}")
         if tool == "grimp" and options["count"] not in GRIMP_COUNTS:
             raise GateError(f"{at}: count must be cycles or modules, got {options['count']!r}")
         metrics[name] = Metric(tool=tool, direction=direction, target=target, options=options)

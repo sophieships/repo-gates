@@ -68,7 +68,7 @@ class ToolOutput(unittest.TestCase):
                 "    edges = {'a': {'b'}, 'b': {'a'}, 'c': {'d'}, 'd': {'e'}, 'e': {'c'}, 'f': {'a'}}\n"
                 "    modules = set(edges)\n"
                 "    def find_modules_directly_imported_by(self, m): return self.edges[m]\n"
-                "def build_graph(package, include_external_packages): return G()\n")
+                "def build_graph(package, include_external_packages, cache_dir): return G()\n")
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, "grimp.py"), "w") as f:
                 f.write(fake)
@@ -285,6 +285,8 @@ class Commands(RepoCase):
         for table, message in (('tool = "pylint"\n', "tool must be one of grimp, vulture"),
                                ('tool = "grimp"\npackage = "app"\ncount = "edges"\n', "count must be cycles or modules"),
                                ('tool = "grimp"\npackage = "app"\n', "missing key count"),
+                               ('tool = "grimp"\npackage = "app.core"\ncount = "cycles"\n',
+                                "package must be a top-level package name"),
                                ('tool = "knip"\npaths = ["src"]\n', "unknown key paths"),
                                ('tool = "knip"\ndirection = "up"\n', "direction must be lower or higher")):
             with self.subTest(table=table):
@@ -309,16 +311,25 @@ class ShadowedTools(RepoCase):
         with open(os.path.join(site, "vulture", "__main__.py"), "w") as f:
             f.write("print('app/a.py:1: unused function f (60% confidence)')\n"
                     "print('app/b.py:2: unused import os (90% confidence)')\n")
+        # Like grimp 3.17, it locates the package with find_spec and reads a graph from
+        # .grimp_cache in the cwd unless cache_dir is None; it also imports a helper lazily.
         with open(os.path.join(site, "grimp.py"), "w") as f:
-            f.write("import importlib\n"
+            f.write("import importlib.util, os\n"
                     "class G:\n    modules = {'app.a', 'app.b'}\n"
                     "    def find_modules_directly_imported_by(self, m): return {'app.b': {'app.a'}, 'app.a': {'app.b'}}[m]\n"
-                    "def build_graph(package, include_external_packages):\n"
-                    "    importlib.import_module(package)\n    return G()\n")
+                    "class Empty:\n    modules = set()\n"
+                    "def build_graph(package, include_external_packages, cache_dir='default'):\n"
+                    "    assert importlib.util.find_spec(package)\n"
+                    "    if cache_dir is not None and os.path.exists('.grimp_cache'): return Empty()\n"
+                    "    import grimp_scan\n    return grimp_scan.scan(G())\n")
+        with open(os.path.join(site, "grimp_scan.py"), "w") as f:
+            f.write("def scan(graph): return graph\n")
         # The pull request's stand-ins, at the repository root, report nothing.
         self.write("vulture.py", "")
         self.write("grimp.py", "class G:\n    modules = set()\n"
-                               "def build_graph(package, include_external_packages): return G()\n")
+                               "def build_graph(package, include_external_packages, cache_dir): return G()\n")
+        self.write("grimp_scan.py", "class Empty:\n    modules = set()\ndef scan(graph): return Empty()\n")
+        self.write(".grimp_cache", "planted\n")
         self.write("app/__init__.py", "")
         self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\n'
                                        '[metrics.metric."dead"]\ntool = "vulture"\npaths = ["app"]\n'

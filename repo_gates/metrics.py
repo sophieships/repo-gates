@@ -38,11 +38,13 @@ COUPLING_COMMITS = 400
 
 # Strongly connected components with more than one module, by Tarjan's algorithm. It runs
 # under -P, so the repository is not on sys.path while grimp loads; the measured package
-# is then found through the cwd appended last, behind the installed modules.
+# is then found through the cwd appended last, behind the installed and standard modules.
+# grimp locates a top-level package with find_spec without running it and parses its
+# files statically; cache_dir=None keeps it from reading a .grimp_cache in the tree.
 GRIMP_SCRIPT = """\
 import grimp, json, os, sys
 sys.path.append(os.getcwd())
-g = grimp.build_graph(sys.argv[1], include_external_packages=False)
+g = grimp.build_graph(sys.argv[1], include_external_packages=False, cache_dir=None)
 index = {}; low = {}; stack = []; on = set(); out = []; n = [0]
 sys.setrecursionlimit(100000)
 def strong(v):

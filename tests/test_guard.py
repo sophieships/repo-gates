@@ -299,6 +299,11 @@ keys = ["ignore"]
 [metrics.ignore_list.vulture_whitelist]
 kind = "lines"
 file = "vulture_whitelist.py"
+
+[metrics.ignore_list.layer_exceptions]
+kind = "pattern"
+file = ".importlinter"
+pattern = '^\\s+\\S+ -> \\S+'
 """
 
 
@@ -386,6 +391,23 @@ class MetricsGuard(RepoCase):
 
         self.assertEqual(refused.code, 1)
         self.assertIn("ignore list knip_ignores: knip.json changed; any edit to a json ignore list "
+                      "needs the label", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_deleting_a_rule_line_from_a_pattern_ignore_list_needs_ratchet_loosen(self):
+        # The count of exception lines stays 1, but app.web is no longer a forbidden module.
+        self.adopted_metrics()
+        rules = ("[importlinter:contract:web]\nforbidden_modules =\n    app.db\n    app.web\n"
+                 "ignore_imports =\n    app.cli -> app.db\n")
+        with self.on_main():
+            self.write(".importlinter", rules)
+        self.write(".importlinter", rules.replace("    app.web\n", ""))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list layer_exceptions: .importlinter changed; any edit to a pattern ignore list "
                       "needs the label", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 

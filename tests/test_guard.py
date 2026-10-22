@@ -95,6 +95,60 @@ class Guard(RepoCase):
         self.assertEqual(result.code, 0)
         self.assertEqual(result.out, "The gates did not loosen.\n")
 
+    def test_an_added_or_raised_ceiling_needs_ratchet_loosen(self):
+        self.adopted('[file_size.ceilings]\n"app/a.py" = 30000\n')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.ceilings]\n'
+                                       '"app/a.py" = 34000\n"app/b.py" = 52691\n')
+        self.commit()
+
+        refused = self.guard()
+        self.assertEqual(refused.code, 1)
+        self.assertIn("file limit raised: app/a.py 30,000 -> 34,000 bytes (ceiling)", refused.out)
+        self.assertIn("file limit raised: app/b.py 20,000 -> 52,691 bytes (ceiling)", refused.out)
+
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_lowered_or_removed_ceiling_passes(self):
+        self.adopted('[file_size.ceilings]\n"app/a.py" = 30000\n"app/b.py" = 40000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 28_000)
+            self.write_bytes("app/b.py", 38_000)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.ceilings]\n"app/a.py" = 29000\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
+    def test_removing_a_ceiling_from_a_file_already_over_it_is_refused(self):
+        # Without the ceiling the file may stay at 31,000 bytes; with it, the file must shrink.
+        self.adopted('[file_size.ceilings]\n"app/a.py" = 30000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 31_000)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("file limit removed: app/a.py is 31,000 bytes, over the cap", result.out)
+
+    def test_a_ceiling_moved_to_a_renamed_path_needs_ratchet_loosen(self):
+        self.adopted('[file_size.ceilings]\n"app/old.py" = 34000\n')
+        with self.on_main():
+            self.write_bytes("app/old.py", 30_000)
+        self.remove("app/old.py")
+        self.write_bytes("app/new.py", 30_000)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.ceilings]\n"app/new.py" = 34000\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("file limit raised: app/new.py 20,000 -> 34,000 bytes (ceiling)", result.out)
+        self.assertNotIn("app/old.py", result.out)
+
     def test_a_base_config_this_version_cannot_read_is_an_error_even_with_the_label(self):
         self.adopted("[size]\nblock = 1200\n")
         self.write(".repo-gates.toml", f'version = "{PIN_B}"\n')

@@ -3,8 +3,10 @@
 Compares head with merge-base(base, head). Loosening is any of:
 
 - notice_only turned on in .repo-gates.toml;
-- a file's limit raised: its allowance, else the cap, for every path named in either
-  config;
+- a file's limit raised: its allowance, else its ceiling, else the cap, for every path
+  named in either config, so a ceiling added under a renamed path counts;
+- an allowance removed from a file over the cap, or a ceiling removed from a file
+  already over that ceiling;
 - a file at head that is production, or inside the file-size cap, under the merge
   base's attributes and is not under head's (a rule added, removed or reordered);
 - a .gitattributes rule added that sets size-class (other than production), binary,
@@ -52,7 +54,7 @@ def config_loosenings(old: Config, new: Config) -> list[str]:
     for path in sorted(old_limits.keys() | new_limits.keys()):
         before, after = _file_limit(old_limits, path), _file_limit(new_limits, path)
         if after > before:
-            found.append(f"file limit raised: {path} {before:,} -> {after:,} bytes")
+            found.append(f"file limit raised: {path} {before:,} -> {after:,} bytes ({new_limits[path][1]})")
     return found
 
 
@@ -203,10 +205,12 @@ def pin_errors(new: Config, steps: list[tuple[str, str, str]]) -> list[str]:
 def loosenings(old: Config, new: Config, merge_base: str, head: str,
                old_steps: list, new_steps: list) -> list[str]:
     found = config_loosenings(old, new)
-    # Without an allowance, an over-cap file is held only to its old size.
-    for path in sorted(file_size.limits(old).keys() - file_size.limits(new).keys()):
-        size = gitio.blob_size(head, path)
-        if size is not None and size > file_size.CAP:
+    # Without a limit, an over-cap file is held only to its old size: looser than an
+    # allowance, but looser than a ceiling only when the file is already over it.
+    new_limits = file_size.limits(new)
+    for path, (limit, kind) in sorted(file_size.limits(old).items()):
+        size = gitio.blob_size(head, path) if path not in new_limits else None
+        if size is not None and size > file_size.CAP and (kind == "allowance" or size > limit):
             found.append(f"file limit removed: {path} is {size:,} bytes, over the cap")
     found += [f".gitattributes rule added: {rule}" for rule in sorted(attribute_rules(head) - attribute_rules(merge_base))]
     found += path_class_changes(merge_base, head)

@@ -42,6 +42,18 @@ The thresholds and the cap are the same in every repo and have no keys here.
   the line; that tightens, so it needs no label.
 - Allowances, when the repo has them, go in `[file_size.allowances]`, one
   `"path" = bytes` per line.
+- Give every file already over the cap a ceiling, so a small change to one does not
+  force a split. Commit the rest of the step first, then run, from the repository root:
+
+  ```sh
+  uvx --from "git+https://github.com/sophieships/repo-gates@<sha>" repo-gates file-size --ceilings --init
+  ```
+
+  It writes `[file_size.ceilings]` with each such file's size plus 4,000 bytes. Every
+  added ceiling is a loosening the guard reports, so list them under the limits added
+  in step 7. Later, `repo-gates file-size --ceilings` without `--init` lowers the
+  ceilings to the files' new sizes and drops the ones no longer needed; that needs no
+  label.
 
 ## 2. Mark path classes in `.gitattributes`
 

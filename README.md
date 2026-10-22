@@ -83,6 +83,7 @@ Classes come from `.gitattributes` as committed at `head`, then from built-in de
 ```
 repo-gates file-size --staged             # pre-commit hook: the index against HEAD
 repo-gates file-size --range BASE HEAD    # CI: merge-base(BASE, HEAD) against HEAD
+repo-gates file-size --ceilings [--init]  # rewrite [file_size.ceilings] from the files at HEAD
 ```
 
 An agent reads a file whole, and a file past about 20,000 bytes (about 540 lines)
@@ -90,15 +91,39 @@ costs more context than the change needs. A changed file over the cap fails when
 
 - it has an allowance (a file judged to be one unit) and is over it; an allowance
   counts at most 37,000 bytes (about 1,000 lines) whatever the config says;
-- it has no allowance and is new, crossed the cap in this change, or grew. A renamed
-  file is compared with its size under its old name, or is new if its old path was
-  skipped.
+- it has no allowance and is new or crossed the cap in this change, whatever its
+  ceiling;
+- it has a ceiling and is over it; a ceiling has no maximum;
+- it has neither and grew.
 
-A file already over the cap without an allowance may shrink or stay the same but never
-grow, so the cap ratchets a repo down without a flag day. Paths marked `binary`,
-`-diff`, `linguist-generated`, `linguist-vendored` or `-size-cap` are skipped.
-Allowances come from the change's own `.repo-gates.toml` (the index for `--staged`). The failure
-message explains how to find a seam and split, and says not to shrink to fit.
+A renamed file is compared with its size under its old name, or is new if its old path
+was skipped. A file already over the cap without an allowance or a ceiling may shrink or
+stay the same but never grow, so the cap ratchets a repo down without a flag day. Paths
+marked `binary`, `-diff`, `linguist-generated`, `linguist-vendored` or `-size-cap` are
+skipped. Allowances and ceilings come from the change's own `.repo-gates.toml` (the
+index for `--staged`). The failure names the limit the file broke, for example
+`(ceiling 52,691 bytes)`, explains how to find a seam and split, and says not to shrink
+to fit or choose shorter names.
+
+### Ceilings
+
+A ceiling lets a file that was already over the cap grow a little, so a small change to
+it does not force a split in the same pull request. `--ceilings` rewrites the
+`[file_size.ceilings]` table from the tracked files at `HEAD` (the table from the
+working tree's `.repo-gates.toml`):
+
+- each ceiling becomes the smaller of itself and the file's size plus 4,000 bytes;
+- the ceiling of a file that is deleted, at or under the cap, or skipped by its
+  attributes is dropped;
+- with `--init`, every file over the cap that is not skipped and has neither an
+  allowance nor a ceiling gets its size plus 4,000 bytes. This is for adoption, and the
+  guard counts every added ceiling as loosening.
+
+The table is written sorted by path; every other line of the file keeps its bytes,
+comments included, and a second run changes nothing. Comment lines between entries are
+dropped. A ceiling table written inline or as dotted keys is an error: write it as its
+own `[file_size.ceilings]` table. Run it after a pull request shrinks an over-cap file,
+and commit the result; lowering a ceiling needs no label.
 
 ## `repo-gates guard`: the gates cannot be loosened quietly
 
@@ -111,8 +136,12 @@ could raise its own limit. The guard compares `head` with `merge-base(base, head
 unless the pull request has the `ratchet-loosen` label, when the change:
 
 - turns on `notice_only`;
-- raises a file's limit (its allowance, else the cap) for any path named in the old or
-  new config;
+- adds or raises a file's limit (its allowance, else its ceiling, else the cap) for any
+  path named in the old or new config. A ceiling moved to a renamed file's new path is
+  an added ceiling;
+- removes the allowance of a file over the cap, or the ceiling of a file already over
+  that ceiling. Lowering or removing any other ceiling passes: without one, an over-cap
+  file is held to its old size;
 - takes a file out of production or out of the file-size cap: every file at `head` is
   classified under the merge base's `.gitattributes` and under `head`'s, so adding,
   deleting or reordering a rule counts;
@@ -147,12 +176,15 @@ notice_only = false   # true: report a block without failing, for a repo's first
 
 [file_size.allowances]
 "backend/app/models/core.py" = 30000
+
+[file_size.ceilings]  # written by `repo-gates file-size --ceilings`
+"backend/app/services/ingest.py" = 52691
 ```
 
 A missing file or key takes the default shown. An unknown key is an error. The
-checkpoint (600), the block (1,200), the cap (20,000 bytes) and the allowance maximum
-(37,000 bytes) are the same in every repo: they are set in this repository, and a
-change to one reaches each repo when it moves its pin.
+checkpoint (600), the block (1,200), the cap (20,000 bytes), the allowance maximum
+(37,000 bytes) and the ceiling headroom (4,000 bytes) are the same in every repo: they
+are set in this repository, and a change to one reaches each repo when it moves its pin.
 
 ## CI: the composite action
 

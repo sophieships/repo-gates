@@ -389,6 +389,25 @@ class MetricsGuard(RepoCase):
                       "needs the label", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
+    def test_defining_a_baselined_metric_needs_ratchet_loosen(self):
+        # Without a base definition the key is judged lower-is-better; a new definition
+        # saying higher would let check() pass a rise in findings.
+        self.adopted_metrics()
+        with self.on_main():
+            self.write("scripts/metrics-baseline.json", json.dumps(
+                {"metrics": {"repo.over_cap_files": 186, "backend.mutation_score": 0.72,
+                             "backend.vulture_findings": 730}, "ignore_lists": {"knip_ignores": 2}}))
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}\n'
+                                       '[metrics.metric."backend.vulture_findings"]\ntool = "recorded"\n'
+                                       'direction = "higher"\n')
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("metric definition added for a baselined key: backend.vulture_findings", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
     def test_removing_an_ignore_list_file_needs_ratchet_loosen(self):
         self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n', "")
         self.remove("vulture_whitelist.py")

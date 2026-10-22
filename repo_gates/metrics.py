@@ -327,7 +327,8 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
 
     Directions come from the merge base's config, so a change cannot flip a metric's
     direction to make a regression look like progress. Adding a metric or an ignore list
-    is not loosening; changing or removing one is.
+    is not loosening; changing or removing one is, and so is defining a metric the merge
+    base's baseline already holds, because the definition sets the direction check uses.
     """
     if old.metrics is None:
         return []
@@ -346,6 +347,9 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
     for name, il in sorted(old.metrics.ignore_lists.items()):
         found += _ignore_file_loosenings(name, il, merge_base, head)
     base = _baseline_at(merge_base, old.metrics.baseline)
+    for name in sorted(new.metrics.metrics.keys() - old.metrics.metrics.keys()):
+        if name in base.get("metrics", {}):
+            found.append(f"metric definition added for a baselined key: {name}")
     now = _baseline_at(head, new.metrics.baseline)
     for key, value in base.get("metrics", {}).items():
         after = now.get("metrics", {}).get(key)

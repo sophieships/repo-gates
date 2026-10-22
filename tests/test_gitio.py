@@ -21,7 +21,9 @@ result = {}
 for rev in ("HEAD", None):
     for _ in range(10):
         attrs = gitio.attributes(paths, rev)
-        result[str(rev)] = [len(attrs), sorted({a["linguist-generated"] for a in attrs.values()})]
+        result.setdefault(str(rev), []).append(
+            [len(attrs), sorted({a["linguist-generated"] for a in attrs.values()}),
+             sorted({a["size-cap"] for a in attrs.values()})])
 print(json.dumps(result))
 """
 
@@ -44,7 +46,8 @@ class Attributes(RepoCase):
             self.fail("gitio.attributes did not finish within 60 s")
 
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(json.loads(proc.stdout), {"HEAD": [3000, ["set"]], "None": [3000, ["set"]]})
+        every_call = [[3000, ["set"], ["unspecified"]]] * 10
+        self.assertEqual(json.loads(proc.stdout), {"HEAD": every_call, "None": every_call})
 
 
 if __name__ == "__main__":

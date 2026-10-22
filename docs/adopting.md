@@ -158,17 +158,22 @@ In `.githooks/pre-commit`, replace the old `scripts/check_file_size.py --staged`
 with:
 
 ```sh
-REPO_GATES_SHA=$(sed -n 's/^version *= *"\([0-9a-f]\{40\}\)".*/\1/p' "$(git rev-parse --show-toplevel)/.repo-gates.toml")
-uvx --from "git+https://github.com/sophieships/repo-gates@$REPO_GATES_SHA" repo-gates file-size --staged || exit 1
+REPO_GATES_CONFIG="$(git rev-parse --show-toplevel)/.repo-gates.toml"
+if [ -f "$REPO_GATES_CONFIG" ]; then
+  REPO_GATES_SHA=$(sed -n 's/^version *= *"\([0-9a-f]\{40\}\)".*/\1/p' "$REPO_GATES_CONFIG")
+  REPO_GATES_PY=$(env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE uvx -q --from "git+https://github.com/sophieships/repo-gates@$REPO_GATES_SHA" python -c 'import sys; print(sys.executable)') || exit 1
+  "$REPO_GATES_PY" -m repo_gates file-size --staged || exit 1
+fi
 ```
 
-If the hook is only this check (fermplot), the whole file is:
+Git exports `GIT_DIR` and `GIT_INDEX_FILE` to hooks. uv fetches the pinned commit with
+git, and with `GIT_DIR` set it writes to the repository's config (`core.bare = true`)
+instead of its cache. So uv runs without them, and repo-gates then runs with them to
+read the index.
 
-```sh
-#!/bin/sh
-REPO_GATES_SHA=$(sed -n 's/^version *= *"\([0-9a-f]\{40\}\)".*/\1/p' "$(git rev-parse --show-toplevel)/.repo-gates.toml")
-exec uvx --from "git+https://github.com/sophieships/repo-gates@$REPO_GATES_SHA" repo-gates file-size --staged
-```
+A checkout of a branch from before the adoption has no `.repo-gates.toml`. The hook
+skips the check there, because one `core.hooksPath` can serve several worktrees, and CI
+still checks that branch's merge with main.
 
 The repo's existing `make hooks` target (`git config core.hooksPath .githooks`) stays.
 
@@ -181,17 +186,21 @@ BASE_REF ?= origin/main
 
 .PHONY: gates
 gates: ## Guard, file-size cap and PR size against BASE_REF
-	$(REPO_GATES) guard --base $(BASE_REF)
-	$(REPO_GATES) file-size --range $(BASE_REF) HEAD
-	$(REPO_GATES) size --base $(BASE_REF)
+	@status=0; \
+	$(REPO_GATES) guard --base $(BASE_REF) || status=1; \
+	$(REPO_GATES) file-size --range $(BASE_REF) HEAD || status=1; \
+	$(REPO_GATES) size --base $(BASE_REF) || status=1; \
+	exit $$status
 ```
+
+Like the action, it runs all three checks and fails at the end.
 
 A local run measures the branch against its merge base with `BASE_REF`, so on a branch
 behind main it uses the branch's limits; CI measures the merge with main and applies
 main's.
 
-Add `gates` to the repo's verify target (vocal-analyzer: `verify:`; fermplot: the
-target its AGENTS.md names as the local gate). Over the block, `size` looks up the
+Add `gates` to the repo's verify target (vocal-analyzer: `verify:`; fermplot: `ci-pr`
+outside GitHub Actions, since its CI runs the action in its own job). Over the block, `size` looks up the
 branch's pull request with `gh` for a `size-ok` label on it or on the issue it closes;
 open the draft pull request on the first push so that lookup has something to find.
 

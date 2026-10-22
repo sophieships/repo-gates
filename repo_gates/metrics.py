@@ -336,9 +336,13 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
     direction to make a regression look like progress. Adding a metric or an ignore list
     is not loosening; changing or removing one is, and so is defining a metric the merge
     base's baseline already holds, because the definition sets the direction check uses.
+    A merge base without [metrics] has nothing to judge the first baseline by, so adding
+    [metrics] is loosening.
     """
     if old.metrics is None:
-        return _adoption_loosenings(new, merge_base, head)
+        if new.metrics is None:
+            return []
+        return ["[metrics] added to .repo-gates.toml; its first baseline needs the label"]
     if new.metrics is None:
         return ["[metrics] removed from .repo-gates.toml"]
     found = []
@@ -371,19 +375,6 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
             if after is None or after > value:
                 found.append(f"{section} {name}: {value} -> {after}")
     return found
-
-
-def _adoption_loosenings(new: Config, merge_base: str, head: str) -> list[str]:
-    """A pull request that adds [metrics] has no base config to judge a direction by, so
-    it keeps a baseline file the merge base already holds byte for byte."""
-    if new.metrics is None:
-        return []
-    path = new.metrics.baseline
-    before = gitio.read_file(merge_base, path)
-    if before is None or gitio.read_file(head, path) == before:
-        return []
-    return [f"metrics baseline {path} changed in the pull request that adds [metrics]; "
-            "adopt with the existing baseline unchanged"]
 
 
 def _ignore_file_loosenings(name: str, il: IgnoreList, merge_base: str, head: str) -> list[str]:

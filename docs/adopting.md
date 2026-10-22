@@ -410,19 +410,21 @@ without `ratchet-loosen`.
 5. After a change improves a metric, run `$RG metrics tighten` and commit the baseline
    in that pull request.
 
-The adoption pull request adds `[metrics]` to the config; adding a metric is not a
-loosening, so it needs no label. If the repo already has a file at the `baseline` path,
-the adoption pull request must leave it byte-identical: with no `[metrics]` on the base
-branch there is no direction to judge a changed value by, so any change needs the
-label. Changing or removing a metric's definition later, or
-moving a value away from its target, or adding or changing a line in an ignore list's
-file, needs `ratchet-loosen`. Deleting entries, blanks or comments from a `lines` list
-does not; any edit to a `json` ignore list (`knip.json`) or a `pattern` list does.
+The pull request that adds `[metrics]` needs `ratchet-loosen`, as a first `version` does
+in [section 7](#7-labels-and-the-adoption-pull-request): the base branch has no
+`[metrics]` to judge the first baseline by, so Sophie reviews its values and ignore
+lists once per repo. Say so in the pull request body and list the baseline values.
+After that, adding a metric that the baseline does not hold, or an ignore list, needs
+no label. Changing or removing a metric's definition, moving a value away from its
+target, or adding or changing a line in an ignore list's file needs `ratchet-loosen`.
+Deleting entries, blanks or comments from a `lines` list does not; any edit to a `json`
+ignore list (`knip.json`) or a `pattern` list does.
 
-fermplot moves to it in two pull requests. The first puts its metric set (backend
+fermplot moves to it in one pull request. It puts its metric set (backend
 `cwd = "backend"` and `package = "app"`, `node_bin = "frontend/node_modules/.bin"`, its
-four ignore lists as `lines`, `json` and `pattern` kinds) in `.repo-gates.toml` and
-keeps its baseline file unchanged, while its "Metrics baseline guard" step still runs.
-The second, once the first has merged and `repo-gates guard` judges the baseline by the
-base branch's `[metrics]`, deletes `scripts/metrics_ratchet.py`,
-`scripts/ratchet_guard.py` and that step.
+four ignore lists as `lines`, `json` and `pattern` kinds) in `.repo-gates.toml` with
+`baseline = "scripts/metrics-baseline.json"`, the file it already has. It points its
+"Metrics ratchet" job at `make metrics-check` (step 4) and deletes
+`scripts/metrics_ratchet.py`, `scripts/ratchet_guard.py` and the "Metrics baseline
+guard" step. The pull request needs `ratchet-loosen` for adding `[metrics]`, so Sophie
+reviews the baseline and the deletions together.

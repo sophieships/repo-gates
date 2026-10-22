@@ -17,8 +17,8 @@ Compares head with merge-base(base, head). Loosening is any of:
   from its `- ` line to the next line at the same indentation or less; blank and
   comment-only lines never end it;
 - a metrics baseline value moved away from its target or dropped, a split group changed
-  or dropped, an ignore list grown, or a metric, ignore list or the [metrics] table
-  changed or removed (metrics.loosenings).
+  or dropped, an ignore list grown, a metric or ignore list changed or removed, or the
+  [metrics] table added, changed or removed (metrics.loosenings).
 
 A pin that is not a full commit SHA, or that differs from `version`, fails whatever the
 labels say.

@@ -185,11 +185,12 @@ unlabelled.
 
 The guard refuses, without `ratchet-loosen`, a baseline value moved away from its
 target (judged by the merge base's direction) or dropped, a split group changed or
-dropped, an ignore list grown, any edit to an ignore list's file (a count read from text
-cannot tell a reformat or a broader rule from a removal), and a change to or removal of
-a metric, an ignore list,
-`baseline`, `node_bin` or the `[metrics]` table. Adding a metric or an ignore list
-passes.
+dropped, an ignore list grown, an ignore list's file removed or given an added or
+changed line, and a change to or removal of a metric, an ignore list, `baseline`,
+`node_bin` or the `[metrics]` table. A count read from text cannot tell a reformat (two
+entries joined on one line) or a broader rule from a removal, so an ignore-list edit
+passes only when its diff deletes lines and the file's entry count does not rise.
+Adding a metric or an ignore list passes.
 
 ## Config: `.repo-gates.toml`
 

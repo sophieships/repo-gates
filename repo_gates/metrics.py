@@ -74,7 +74,7 @@ def python(*args: str) -> list[str]:
 def run_tool(cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (0,)) -> str:
     """Run a measuring tool and return its stdout; any other exit code is an error."""
     try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace")
     except FileNotFoundError as exc:
         raise GateError(f"{cmd[0]} is not installed; install the repository's analysis tools first") from exc
     if proc.returncode not in ok_codes:
@@ -97,6 +97,12 @@ class Measurer:
         return str(self.root / self.config.node_bin / tool)
 
     def value(self, metric: Metric) -> int:
+        try:
+            return self._measure(metric)
+        except (ValueError, OSError) as exc:
+            raise GateError(f"could not read the output of {metric.tool} in {self._cwd(metric)}: {exc}") from exc
+
+    def _measure(self, metric: Metric) -> int:
         tool, options, cwd = metric.tool, metric.options, self._cwd(metric)
         if tool == "grimp":
             key = (cwd, options["package"])

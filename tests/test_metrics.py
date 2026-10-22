@@ -289,6 +289,27 @@ class Commands(RepoCase):
         self.assertIn("failed (2)", result.err)
         self.assertIn("knip: config error", result.err)
 
+    def test_knip_output_that_is_not_utf8_or_not_json_is_an_error(self):
+        for script in ("printf '\\377\\376'\nexit 1\n", "echo 'Unable to find a config'\nexit 1\n"):
+            with self.subTest(script=script):
+                self.write("tools/knip", f"#!/bin/sh\n{script}")
+
+                result = self.cli("metrics", "measure")
+
+                self.assertEqual(result.code, 2)
+                self.assertIn("could not read the output of knip", result.err)
+
+    def test_a_jscpd_run_without_a_report_is_an_error(self):
+        self.write(".repo-gates.toml", CONFIG + '[metrics.metric."web.clone_tokens"]\ntool = "jscpd"\n'
+                                                'paths = ["src"]\nformat = "typescript"\n')
+        self.write("tools/jscpd", "#!/bin/sh\nexit 0\n")
+        os.chmod(os.path.join(self.repo, "tools/jscpd"), stat.S_IRWXU)
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("could not read the output of jscpd", result.err)
+
     def test_a_metric_with_an_unknown_tool_or_key_is_a_config_error(self):
         for table, message in (('tool = "pylint"\n', "tool must be one of grimp, vulture"),
                                ('tool = "grimp"\npackage = "app"\ncount = "edges"\n', "count must be cycles or modules"),

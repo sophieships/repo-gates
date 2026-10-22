@@ -482,6 +482,30 @@ class MetricsGuard(RepoCase):
         self.assertEqual(refused.code, 1)
         self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py adds or changes lines", refused.out)
 
+    def test_moving_the_baseline_or_changing_node_bin_needs_ratchet_loosen(self):
+        self.adopted_metrics()
+        moved = METRICS.replace('baseline = "scripts/metrics-baseline.json"',
+                                'baseline = "metrics.json"\nnode_bin = "web/node_modules/.bin"')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{moved}')
+        self.write("metrics.json", baseline())
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("metrics baseline moved: scripts/metrics-baseline.json -> metrics.json", refused.out)
+        self.assertIn("metrics node_bin changed: node_modules/.bin -> web/node_modules/.bin", refused.out)
+
+    def test_a_raised_split_file_coupling_needs_ratchet_loosen(self):
+        self.adopted_metrics(split_file_coupling={"store": 0.25})
+        self.write("scripts/metrics-baseline.json", baseline(split_file_coupling={"store": 0.5}))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("split_file_coupling store: 0.25 -> 0.5", refused.out)
+
     def adopting_with_a_baseline_on_main(self, head_baseline: str) -> None:
         with self.on_main():
             self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')

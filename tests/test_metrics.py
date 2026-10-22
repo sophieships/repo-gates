@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 from repo_gates import config, metrics
-from tests.helpers import RepoCase
+from tests.helpers import RepoCase, git
 
 # Recorded tool output, trimmed to a few entries.
 VULTURE_OUT = """\
@@ -141,6 +141,17 @@ class Semantics(unittest.TestCase):
                                    "a baseline value only moves toward its target"])
         self.assertEqual(baseline["metrics"], {"backend.mutation_score": 0.75, "frontend.mutation_score": 0.59})
 
+    def test_record_of_a_lower_is_better_metric_refuses_a_rise(self):
+        cfg = metrics_config(**{"backend.flaky_tests": config.Metric(tool="recorded")})
+        baseline = {"metrics": {"backend.flaky_tests": 5}}
+
+        self.assertEqual(metrics.record(cfg, baseline, ["backend.flaky_tests=4"]), [])
+        refused = metrics.record(cfg, baseline, ["backend.flaky_tests=6"])
+
+        self.assertEqual(refused, ["backend.flaky_tests: 6.0 is worse than the baseline 4.0; "
+                                   "a baseline value only moves toward its target"])
+        self.assertEqual(baseline["metrics"], {"backend.flaky_tests": 4.0})
+
     def test_record_refuses_a_measured_metric_and_a_value_that_is_not_a_number(self):
         cfg = metrics_config(**{"repo.over_cap_files": LOWER, "backend.mutation_score": HIGHER})
         for pair, message in (("repo.over_cap_files=3", "repo.over_cap_files is not a recorded metric; "
@@ -221,7 +232,7 @@ class Commands(RepoCase):
         self.assertEqual(measured["metrics"], {"repo.over_cap_files": 1, "frontend.knip_findings": 6})
         self.assertEqual(measured["ignore_lists"], {"vulture_whitelist": 2, "knip_ignores": 3,
                                                     "importlinter_ignores": 2, "depcruise_ignores": 0})
-        self.assertEqual(len(measured["commit"]), 40)
+        self.assertEqual(measured["commit"], git(self.repo, "rev-parse", "HEAD").strip())
 
     def test_measure_out_then_check_passes_and_a_regression_fails(self):
         self.assertEqual(self.cli("metrics", "measure", "--out", "scripts/metrics-baseline.json").code, 0)

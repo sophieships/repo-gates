@@ -188,8 +188,10 @@ target (judged by the merge base's direction) or dropped, a split group changed 
 dropped, an ignore list grown, an ignore list's file removed or given an added or
 changed line, and a change to or removal of a metric, an ignore list, `baseline`,
 `node_bin` or the `[metrics]` table. A count read from text cannot tell a reformat (two
-entries joined on one line) or a broader rule from a removal, so an ignore-list edit
-passes only when its diff deletes lines and the file's entry count does not rise.
+entries joined on one line) or a broader rule from a removal, so an edit to a `lines` or
+`pattern` list passes only when its diff deletes lines and the file's entry count does
+not rise. Deleting a line of a `json` file can widen what it ignores, so any edit to one
+needs the label.
 Adding a metric or an ignore list passes.
 
 ## Config: `.repo-gates.toml`

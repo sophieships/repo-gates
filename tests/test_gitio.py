@@ -11,9 +11,8 @@ from tests.helpers import RepoCase
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Runs in a child process, so a deadlock ends in a timeout instead of hanging the suite.
-# The deadlock is a race: on the old code, 3 of 5 single calls hung in one run on
-# 2026-10-22 and 0 of 8 in a later one. The child calls attributes() ten times per
-# revision to raise the chance a regression fails here; each call takes about 0.1 s.
+# Piped input deadlocked only while the host's pipe memory was used up (see gitio.git),
+# so on the old code this fails only on a machine in that state.
 ATTRIBUTES = """\
 import json, sys
 from repo_gates import gitio
@@ -29,8 +28,8 @@ print(json.dumps(result))
 
 class Attributes(RepoCase):
     def test_every_path_of_a_list_larger_than_a_pipe_gets_its_attributes(self):
-        # About 180 KB of paths go to git and more comes back: more than a 64 KB pipe
-        # holds in either direction.
+        # About 180 KB of paths go to git and more comes back, far more than a pipe that
+        # cannot grow holds.
         paths = [f"app/generated/module_with_a_long_descriptive_name_{i:04d}.py" for i in range(3000)]
         self.write(".gitattributes", "app/generated/** linguist-generated\n")
         for path in paths:

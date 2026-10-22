@@ -20,9 +20,9 @@ def git(*args: str, env: dict[str, str] | None = None, input: bytes | None = Non
     """Run git and return stdout; a non-zero exit raises GateError with git's message.
 
     input goes to git through a temporary file, not a pipe. Fed through a pipe,
-    communicate() can block writing git's stdin while git blocks writing its full stdout
-    pipe, and neither process moves again. It is a race that larger pipes do not prevent:
-    with 3,000 paths it hung against 64 KB pipes.
+    communicate() can deadlock on macOS: once the system's pipe memory is used up, pipes
+    stop growing and poll() reports a full pipe smaller than 16 KB as writable, so the
+    blocking write of git's stdin waits while git waits on its full stdout pipe.
     """
     run = {"capture_output": True, "env": {**os.environ, **env} if env else None}
     if input is None:

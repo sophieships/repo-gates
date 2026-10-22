@@ -17,13 +17,21 @@ class GateError(Exception):
 
 
 def git(*args: str, env: dict[str, str] | None = None, input: bytes | None = None) -> bytes:
-    """Run git and return stdout; a non-zero exit raises GateError with git's message."""
-    proc = subprocess.run(
-        ["git", *args],
-        capture_output=True,
-        input=input,
-        env={**os.environ, **env} if env else None,
-    )
+    """Run git and return stdout; a non-zero exit raises GateError with git's message.
+
+    input goes to git through a temporary file, not a pipe. Fed through a pipe,
+    communicate() can deadlock on macOS: once the system's pipe memory is used up, pipes
+    stop growing and poll() reports a full pipe smaller than 16 KB as writable, so the
+    blocking write of git's stdin waits while git waits on its full stdout pipe.
+    """
+    run = {"capture_output": True, "env": {**os.environ, **env} if env else None}
+    if input is None:
+        proc = subprocess.run(["git", *args], stdin=subprocess.DEVNULL, **run)
+    else:
+        with tempfile.TemporaryFile() as stdin:
+            stdin.write(input)
+            stdin.seek(0)
+            proc = subprocess.run(["git", *args], stdin=stdin, **run)
     if proc.returncode:
         message = proc.stderr.decode(errors="replace").strip()
         raise GateError(f"git {' '.join(args[:3])} failed: {message}")

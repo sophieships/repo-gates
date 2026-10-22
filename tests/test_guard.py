@@ -394,6 +394,18 @@ class MetricsGuard(RepoCase):
                       "needs the label", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
+    def test_deleting_comment_and_blank_lines_from_a_line_list_passes(self):
+        self.adopted_metrics()
+        with self.on_main():
+            self.write("vulture_whitelist.py", "# kept for the plugin API\n_.legacy_hook\n\n_.old_export\n")
+        self.write("vulture_whitelist.py", "_.legacy_hook\n_.old_export\n")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
     def test_deleting_a_rule_line_from_a_pattern_ignore_list_needs_ratchet_loosen(self):
         # The count of exception lines stays 1, but app.web is no longer a forbidden module.
         self.adopted_metrics()

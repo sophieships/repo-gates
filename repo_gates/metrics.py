@@ -367,11 +367,11 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
 
 
 def _ignore_file_loosenings(name: str, il: IgnoreList, merge_base: str, head: str) -> list[str]:
-    """An edit to a lines list passes only when it deletes lines and its count does not
-    rise: a count read from text cannot tell a reformat (two entries joined on one line)
-    from a removal, but deleting a line cannot hide one. A json or pattern file can also
-    hold rules (a scoping key, a forbidden module) whose deletion widens what is ignored
-    while the count stays put, so any edit to one is loosening."""
+    """An edit to a lines list passes only when it deletes lines: its new lines must be
+    the old ones with some removed. Every line of a lines list is an entry, a blank or a
+    comment, so such an edit can only drop entries. A json or pattern file can also hold
+    rules (a scoping key, a forbidden module) whose deletion widens what is ignored while
+    the count stays put, so any edit to one is loosening."""
     path = il.options["file"]
     before, after = gitio.read_file(merge_base, path), gitio.read_file(head, path)
     if before == after:
@@ -380,15 +380,16 @@ def _ignore_file_loosenings(name: str, il: IgnoreList, merge_base: str, head: st
         return [f"ignore list {name}: {path} removed"]
     if il.kind != "lines":
         return [f"ignore list {name}: {path} changed; any edit to a {il.kind} ignore list needs the label"]
-    numstat = gitio.text("diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv",
-                         merge_base, head, "--", path).split()
-    if before is None or not numstat or numstat[0] != "0":
+    if before is None or not _deletes_only(before.decode(errors="replace").splitlines(),
+                                           after.decode(errors="replace").splitlines()):
         return [f"ignore list {name}: {path} adds or changes lines"]
-    old_count = count_entries(il.kind, il.options, before.decode(errors="replace"))
-    new_count = count_entries(il.kind, il.options, after.decode(errors="replace"))
-    if new_count > old_count:
-        return [f"ignore list {name}: {path} entries {old_count} -> {new_count}"]
     return []
+
+
+def _deletes_only(before: list[str], after: list[str]) -> bool:
+    """Whether after is before with some lines removed and the rest in order."""
+    remaining = iter(before)
+    return all(line in remaining for line in after)
 
 
 def _baseline_at(rev: str, path: str) -> dict:

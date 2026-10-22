@@ -265,6 +265,14 @@ class Commands(RepoCase):
         self.assertIn("ignore list vulture_whitelist: backend/vulture_whitelist.py is missing, but the baseline "
                       "counts 2 entries", result.err)
 
+    def test_a_json_ignore_list_that_does_not_parse_is_an_error(self):
+        self.write("knip.json", '{"ignore": ["a.ts",')
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("knip.json is not JSON", result.err)
+
     def test_check_without_a_baseline_says_how_to_make_one(self):
         result = self.cli("metrics", "check")
 

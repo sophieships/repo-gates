@@ -352,8 +352,8 @@ class MetricsGuard(RepoCase):
         self.write("vulture_whitelist.py", whitelist)
         self.commit()
 
-    def test_deleting_ignore_entries_passes(self):
-        self.ignore_files('{"ignore": [\n  "b.ts"\n]}\n', "_.old_export\n")
+    def test_deleting_entries_from_a_line_per_entry_list_passes(self):
+        self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n', "_.old_export\n")
 
         result = self.guard()
 
@@ -361,12 +361,12 @@ class MetricsGuard(RepoCase):
         self.assertEqual(result.out, "The gates did not loosen.\n")
 
     def test_adding_one_ignore_line_needs_ratchet_loosen(self):
-        self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts",\n  "c.ts"\n]}\n', "_.legacy_hook\n_.old_export\n")
+        self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n', "_.legacy_hook\n_.old_export\n_.new_hook\n")
 
         refused = self.guard()
 
         self.assertEqual(refused.code, 1)
-        self.assertIn("ignore list knip_ignores: knip.json adds or changes lines", refused.out)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py adds or changes lines", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
     def test_joining_two_entries_onto_one_line_needs_ratchet_loosen(self):
@@ -378,13 +378,16 @@ class MetricsGuard(RepoCase):
         self.assertEqual(result.code, 1)
         self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py adds or changes lines", result.out)
 
-    def test_a_deletion_that_breaks_a_json_ignore_list_is_an_error(self):
-        self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n', "_.legacy_hook\n_.old_export\n")
+    def test_deleting_lines_from_a_json_ignore_list_needs_ratchet_loosen(self):
+        # Deleting a line of a structured file can widen what it ignores (a scoping key, say).
+        self.ignore_files('{"ignore": [\n  "b.ts"\n]}\n', "_.legacy_hook\n_.old_export\n")
 
-        result = self.guard(["ratchet-loosen"])
+        refused = self.guard()
 
-        self.assertEqual(result.code, 2)
-        self.assertIn("knip.json is not JSON", result.err)
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list knip_ignores: knip.json changed; any edit to a json ignore list "
+                      "needs the label", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
     def test_removing_an_ignore_list_file_needs_ratchet_loosen(self):
         self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n', "")

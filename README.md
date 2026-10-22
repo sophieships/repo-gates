@@ -189,8 +189,11 @@ dropped, an ignore list grown, an ignore list's file removed or given an added o
 changed line, and a change to or removal of a metric, an ignore list, `baseline`,
 `node_bin` or the `[metrics]` table. Defining a metric that the merge base's baseline
 already holds also needs the label, because the definition sets the direction `check`
-uses. An edit to a `lines` list passes only when it deletes lines (entries, blanks or
-comments) and leaves the rest in order. A `json` or `pattern` file can hold rules beside
+uses. A pull request that adds `[metrics]` must leave a baseline file the base branch
+already has byte-identical. An edit to a `lines` list passes only when it deletes lines
+and leaves the rest in order, and no deleted line holds a quote or a backslash; deleting
+the quotes around text in a Python whitelist would turn that text into live names. The
+lines are compared as bytes split at newlines. A `json` or `pattern` file can hold rules beside
 its counted entries, such as a scoping key or a forbidden module, and deleting one widens
 what it ignores, so any edit to one needs the label.
 Adding a metric that the baseline does not hold, or an ignore list, passes.

@@ -390,6 +390,8 @@ without `ratchet-loosen`.
          contents: read
        steps:
          - uses: actions/checkout@v6
+           with:
+             fetch-depth: 0   # split-group coupling reads the last 400 commits
          - <the repo's toolchain and install steps for the analysis tools>
          - name: Fail if an architecture metric regressed
            run: make metrics-check

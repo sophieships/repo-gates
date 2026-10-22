@@ -156,7 +156,8 @@ from the repository root and read the working tree's config.
 
 Each metric names a tool. repo-gates runs it from the repository's environment and
 installs none of them: Python tools with `uv run --no-sync python -P` in the metric's
-`cwd` (`-P` keeps a module in the repository from replacing the tool), Node tools from `node_bin` (default `node_modules/.bin`).
+`cwd` (`-P` keeps a module in the repository from replacing the tool; grimp gets a
+top-level package name, which it locates without importing, and no cache), Node tools from `node_bin` (default `node_modules/.bin`).
 
 | `tool` | Counts | Keys (required, then optional) |
 |---|---|---|
@@ -175,6 +176,12 @@ from `file`. A missing file counts 0 when the baseline has no entries for it, an
 error otherwise. Split groups live in the baseline's
 `split_groups` (`name: [paths]`); each one's coupling is the share of the last 400
 non-merge commits touching the group that touch more than one of its files.
+
+`measure` and `check` run the pull request's own tree with its own tool environment, so
+a pull request that edits its workflow, dependencies or tool config can change its own
+result; review catches that. The guard runs from the pinned repo-gates SHA against the
+base branch's config and baseline, so baseline and threshold edits cannot pass it
+unlabelled.
 
 The guard refuses, without `ratchet-loosen`, a baseline value moved away from its
 target (judged by the merge base's direction) or dropped, a split group changed or

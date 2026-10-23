@@ -30,16 +30,26 @@ MADGE_OUT = """{
   "main.ts": ["features/runs/api.ts"]
 }
 """
-KNIP_OUT = json.dumps({
-    "files": ["src/lib/old-export.ts", "src/features/unused/panel.tsx"],
-    "issues": [
-        {"file": "package.json", "owners": [], "dependencies": [{"name": "left-pad"}],
-         "devDependencies": [], "exports": [], "types": [], "duplicates": []},
-        {"file": "src/lib/format.ts", "owners": [], "dependencies": [],
-         "exports": [{"name": "formatOld", "line": 3}, {"name": "padLeft", "line": 9}],
-         "types": [{"name": "OldShape", "line": 20}], "enumMembers": {}, "duplicates": []},
-    ],
-})
+# As knip 6.41.0 --reporter json without a CODEOWNERS file: one row per file, with every
+# issue type knip reports, empty where the file has none. An unused file is a row whose
+# own files array names it.
+KNIP_TYPES = ("binaries", "catalog", "catalogReferences", "dependencies", "devDependencies", "duplicates",
+              "enumMembers", "exports", "files", "namespaceMembers", "optionalPeerDependencies", "types",
+              "unlisted", "unresolved")
+
+
+def knip_row(file: str, **issues: list) -> dict:
+    return {"file": file, **{t: [] for t in KNIP_TYPES}, **issues}
+
+
+KNIP_OUT = json.dumps({"issues": [
+    knip_row("src/old.ts", files=[{"name": "src/old.ts"}]),
+    knip_row("src/unused.ts", files=[{"name": "src/unused.ts"}]),
+    knip_row("package.json", dependencies=[{"name": "left-pad"}]),
+    knip_row("src/a.ts", exports=[{"name": "unusedExport", "line": 1, "col": 34, "pos": 33},
+                                  {"name": "padLeft", "line": 3, "col": 14, "pos": 102}],
+             types=[{"name": "OldShape", "line": 2, "col": 13, "pos": 63}]),
+]})
 JSCPD_REPORT = json.dumps({"statistics": {
     "detectionDate": "2026-10-22T10:00:00.000Z",
     "formats": {"python": {"total": {"lines": 900, "tokens": 7000, "duplicatedTokens": 280}}},

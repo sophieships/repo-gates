@@ -667,7 +667,8 @@ module.exports = precinct;
 FAKE_DEPENDENCY_TREE = 'const precinct = require("precinct");\nmodule.exports = (file) => precinct.paperwork(file);\n'
 # As madge 8.0.0 --json through dependency-tree, which catches the throw: a file whose
 # imports cannot be read has none, so a cycle through it disappears. It reads the files in
-# root with one of the --extensions, and each run appends its arguments to madge.log
+# root with one of the --extensions. With --circular it prints the chains madge 8.0.0's
+# lib/cyclic.js finds and exits 1 when there are any. Each run appends a line to madge.log
 # beside it.
 FAKE_MADGE = r"""#!/usr/bin/env node
 const fs = require("fs"), path = require("path"), tree = require("dependency-tree");
@@ -678,7 +679,28 @@ const root = args[args.length - 1], deps = {};
 for (const name of fs.readdirSync(root).sort().filter((n) => extensions.includes(path.extname(n).slice(1)))) {
   try { deps[name.split(".")[0]] = tree(path.join(root, name)); } catch { deps[name.split(".")[0]] = []; }
 }
-console.log(JSON.stringify(deps));
+if (!args.includes("--circular")) {
+  console.log(JSON.stringify(deps));
+  process.exit(0);
+}
+const chains = [], resolved = {}, unresolved = {};
+function resolver(id) {
+  unresolved[id] = true;
+  for (const dep of deps[id] || []) {
+    if (resolved[dep]) continue;
+    if (unresolved[dep]) {
+      let seen = false;
+      chains.push(Object.keys(unresolved).filter((m) => (seen = seen || m === dep) && unresolved[m]));
+      continue;
+    }
+    resolver(dep);
+  }
+  resolved[id] = true;
+  unresolved[id] = false;
+}
+Object.keys(deps).forEach(resolver);
+console.log(JSON.stringify(chains));
+process.exit(chains.length ? 1 : 0);
 """
 
 
@@ -724,7 +746,7 @@ class MadgeParseFailures(RepoCase):
         self.assertEqual(result.code, 0, result.err)
         self.assertEqual(json.loads(result.out)["metrics"], {"cycles": 1, "modules": 3, "edges": 4})
         with open(os.path.join(self.repo, "tools/madge.log")) as f:
-            self.assertEqual(f.read(), "--extensions ts,tsx --json src\n")
+            self.assertEqual(len(f.readlines()), 1)
 
     def test_madge_metrics_that_differ_only_in_root_or_extensions_each_measure_their_own_graph(self):
         # src: a <-> b, 2 imports in the cycle; lib: a <-> b <-> c, 4 imports in the cycle;

@@ -221,6 +221,10 @@ in place of an installed tool or the Python the tools run in. The guard reports 
 per such directory with its path count; paths the merge base already tracks, such as a
 test fixture, pass.
 Adding a metric that the baseline does not hold, or an ignore list, passes.
+The guard does not judge the tools' own config files (`.knip.json`, `[tool.vulture]`,
+`.madgerc`, `package.json#jscpd`), inline suppressions, `package.json` lifecycle scripts
+or dependency sources (`file:` dependencies, `[tool.uv.sources]` paths, build hooks): a
+change to any of them shows in the pull request's diff, so review judges it.
 
 ## Config: `.repo-gates.toml`
 

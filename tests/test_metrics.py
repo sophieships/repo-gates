@@ -717,6 +717,26 @@ class MadgeParseFailures(RepoCase):
         self.assertEqual(result.code, 0, result.err)
         self.assertEqual(json.loads(result.out)["metrics"], {"cycles": 1})
 
+    def test_a_graph_madge_prints_before_it_exits_is_read_whole(self):
+        # As madge 8.0.0: console.log, then process.exit at once. On macOS a write to a
+        # pipe is asynchronous, so the pipe kept the first 64 KB of 160 KB.
+        self.write("tools/madge", "#!/usr/bin/env node\n"
+                                  'require("dependency-tree");\n'
+                                  'const deps = {"a.ts": ["b.ts"], "b.ts": ["a.ts"]};\n'
+                                  'for (let i = 0; i < 2000; i++) deps[`leaf/${"x".repeat(70)}${i}.ts`] = ["a.ts"];\n'
+                                  "console.log(JSON.stringify(deps));\n"
+                                  "process.exit(0);\n")
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\nnode_bin = "tools"\n' + "".join(
+            f'[metrics.metric."{count}"]\ntool = "madge"\nroot = "src"\ncount = "{count}"\n'
+            for count in ("cycles", "modules", "edges")))
+        self.write("src/a.ts", "")
+        self.commit()
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"], {"cycles": 1, "modules": 2, "edges": 2})
+
     def test_a_cycle_through_a_file_madge_cannot_parse_fails_the_run(self):
         for ext, message in (("ts", "src/b.ts: Expression expected."),
                              ("js", "could not parse content: Expression expected.")):

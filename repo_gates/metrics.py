@@ -99,16 +99,24 @@ def run_tool(tool: str, cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (
     vulture reports a file it cannot parse there, skips the file and exits as though it
     had read it. Each line of stderr that unparsed matches is a file the tool could not
     parse, which is an error as well, and so is a stderr that hooked does not match: the
-    hook that reports those files did not attach."""
-    try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, env=env)
-    except FileNotFoundError as exc:
-        raise GateError(f"{cmd[0]} is not installed; install the repository's analysis tools first") from exc
-    full = proc.stderr.decode(errors="replace")
+    hook that reports those files did not attach.
+
+    The tool writes to files, not pipes: Node writes to a pipe asynchronously on macOS,
+    and a tool that calls process.exit right after printing, as madge does, loses all but
+    the first 64 KB. Node writes to a file synchronously on every platform."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            returncode = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env).returncode
+        except FileNotFoundError as exc:
+            raise GateError(f"{cmd[0]} is not installed; install the repository's analysis tools first") from exc
+        out.seek(0)
+        err.seek(0)
+        stdout, raw_stderr = out.read(), err.read()
+    full = raw_stderr.decode(errors="replace")
     stderr = full[-4000:]
-    if proc.returncode not in ok_codes:
-        raise GateError(f"{tool} failed ({proc.returncode}) in {cwd}:\n{stderr}")
-    if silent and proc.stderr:
+    if returncode not in ok_codes:
+        raise GateError(f"{tool} failed ({returncode}) in {cwd}:\n{stderr}")
+    if silent and raw_stderr:
         raise GateError(f"{tool} wrote to stderr in {cwd}; it skips a file it cannot parse, so its count "
                         f"would be low:\n{stderr}")
     if hooked and not hooked.search(full):
@@ -119,7 +127,7 @@ def run_tool(tool: str, cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (
     if failed:
         raise GateError(f"{tool} could not parse {len(failed)} file(s) in {cwd} and dropped their imports, "
                         "so its count would be low:\n" + "\n".join(failed[:20]))
-    return utf8(tool, proc.stdout)
+    return utf8(tool, stdout)
 
 
 def utf8(tool: str, raw: bytes) -> str:

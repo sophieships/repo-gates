@@ -570,6 +570,18 @@ class MetricsGuard(RepoCase):
                       refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
+    def test_a_tracked_file_under_node_bin_needs_ratchet_loosen(self):
+        # A committed stand-in would run as the tool and could report nothing.
+        self.adopted_metrics()
+        self.write("node_modules/.bin/knip", "#!/bin/sh\necho '{}'\n")
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("node_modules/.bin has tracked files at head: node_modules/.bin/knip", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
     def test_a_node_bin_of_untracked_symlinks_passes(self):
         # Package managers install node_modules/.bin as symlinks; node_modules is not tracked.
         self.adopted_metrics()

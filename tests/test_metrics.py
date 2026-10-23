@@ -577,13 +577,15 @@ function precinct(src) {
 precinct.paperwork = (file) => (file.endsWith(".js") ? precinct : imports)(fs.readFileSync(file, "utf8"));
 module.exports = precinct;
 """
+# As dependency-tree 11.5.0, which madge loads at startup and which loads precinct.
+FAKE_DEPENDENCY_TREE = 'const precinct = require("precinct");\nmodule.exports = (file) => precinct.paperwork(file);\n'
 # As madge 8.0.0 through dependency-tree, which catches the throw: a file whose imports
 # cannot be read has none, so a cycle through it disappears.
 FAKE_MADGE = r"""#!/usr/bin/env node
-const fs = require("fs"), path = require("path"), precinct = require("precinct");
+const fs = require("fs"), path = require("path"), tree = require("dependency-tree");
 const root = process.argv[process.argv.length - 1], deps = {};
 for (const name of fs.readdirSync(root)) {
-  try { deps[name.split(".")[0]] = precinct.paperwork(path.join(root, name)); } catch { deps[name.split(".")[0]] = []; }
+  try { deps[name.split(".")[0]] = tree(path.join(root, name)); } catch { deps[name.split(".")[0]] = []; }
 }
 const cycles = [];
 for (const a in deps) for (const b of deps[a]) if (a < b && (deps[b] || []).includes(a)) cycles.push([a, b]);
@@ -598,8 +600,14 @@ class MadgeParseFailures(RepoCase):
         self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\nnode_bin = "tools"\n'
                                        '[metrics.metric."cycles"]\ntool = "madge"\nroot = "src"\n')
         self.write("tools/node_modules/precinct/index.js", FAKE_PRECINCT)
+        self.write("tools/node_modules/dependency-tree/index.js", FAKE_DEPENDENCY_TREE)
         self.write("tools/madge", FAKE_MADGE)
         os.chmod(os.path.join(self.repo, "tools/madge"), stat.S_IRWXU)
+
+    def cycle(self, b: str) -> None:
+        self.write("src/a.ts", "import { b } from './b';\nexport const a = () => b;\n")
+        self.write("src/b.ts", f"import {{ a }} from './a';\n{b}\n")
+        self.commit()
 
     def test_a_cycle_through_files_madge_parses_is_counted(self):
         self.write("src/a.ts", "import { b } from './b';\nexport const a = () => b;\n")
@@ -626,6 +634,29 @@ class MadgeParseFailures(RepoCase):
                 self.assertEqual(result.code, 2)
                 self.assertIn("madge could not parse 1 file", result.err)
                 self.assertIn(message, result.err)
+
+    def test_a_preload_that_loads_precinct_first_still_reports_a_file_madge_cannot_parse(self):
+        # An inherited NODE_OPTIONS preload of dependency-tree loads precinct; madge's
+        # require of dependency-tree then comes from the cache, so the hook must be first.
+        self.cycle("export const b = (;")
+        preload = os.path.join(self.repo, "tools/node_modules/dependency-tree/index.js")
+
+        with mock.patch.dict(os.environ, {"NODE_OPTIONS": f"--require {preload}"}):
+            result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("madge could not parse 1 file", result.err)
+        self.assertIn("src/b.ts: Expression expected.", result.err)
+
+    def test_a_precinct_the_hook_cannot_wrap_fails_the_run(self):
+        self.write("tools/node_modules/dependency-tree/index.js",
+                   FAKE_DEPENDENCY_TREE.replace('require("precinct")', 'require("../precinct/index.js")'))
+        self.cycle("export const b = () => a;")
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("madge loaded its parser where repo-gates' hook could not wrap it", result.err)
 
 
 class ShadowedTools(RepoCase):

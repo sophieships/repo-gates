@@ -197,10 +197,11 @@ uses. A pull request that adds `[metrics]` needs the label, so Sophie reviews ea
 repo's first baseline. Deleting lines from a Python whitelist can turn the text that
 remains into live names, and a `json` or `pattern` file holds rules beside its counted
 entries, such as a scoping key or a forbidden module, so the guard treats every edit to
-an ignore list's file as loosening. The baseline and each ignore list must be regular
-files: the guard reads the blob git stores, which for a symlink is its target's name, so
-it refuses a baseline or ignore-list path that is not a regular file at head, or that
-lies behind a symlinked directory or a submodule, without the label, and the `metrics` commands refuse to read one through a symlink (exit 2).
+an ignore list's file as loosening. `.repo-gates.toml`, the baseline and each ignore
+list must be regular files: the guard reads the blob git stores, which for a symlink is
+its target's name, so it refuses a config, baseline or ignore-list path that is not a
+regular file at head, or that lies behind a symlinked directory or a submodule, without
+the label, and the `metrics` commands refuse to read one through a symlink (exit 2).
 Adding a metric that the baseline does not hold, or an ignore list, passes.
 
 ## Config: `.repo-gates.toml`

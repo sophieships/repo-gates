@@ -26,10 +26,10 @@ repo and are set in size.py and file_size.py, not here.
 
 from __future__ import annotations
 
-import os
 import re
 import tomllib
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from . import gitio
 from .gitio import GateError
@@ -101,13 +101,20 @@ def load(rev: str | None) -> Config:
 
 def load_worktree() -> Config:
     """Read the config in the working tree at the repository root, as the metrics commands do."""
-    root = gitio.text("rev-parse", "--show-toplevel").strip()
-    try:
-        with open(os.path.join(root, PATH)) as f:
-            source = f.read()
-    except FileNotFoundError:
-        source = ""
-    return parse(source, PATH)
+    path = regular_file(Path(gitio.text("rev-parse", "--show-toplevel").strip()), PATH)
+    return parse(path.read_text() if path.exists() else "", PATH)
+
+
+def regular_file(root: Path, rel: str) -> Path:
+    """root / rel, refused when it or a directory on the way to it is a symlink: the guard
+    judges the blob git stores at rel, which for a symlink is only the target's name."""
+    path = root
+    for part in Path(rel).parts:
+        path = path / part
+        if path.is_symlink():
+            raise GateError(f"{rel}: {path.relative_to(root)} is a symlink; the guard reads the blob git "
+                            "stores there, so it must be a regular file")
+    return path
 
 
 def parse(source: str, where: str = PATH) -> Config:

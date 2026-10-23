@@ -301,6 +301,17 @@ class Commands(RepoCase):
                 self.assertEqual(result.code, 2)
                 self.assertIn(named, result.err)
 
+    def test_a_symlinked_config_is_an_error(self):
+        # The guard reads the blob git stores at .repo-gates.toml, the link's target name.
+        self.write("real.toml", CONFIG)
+        self.remove(".repo-gates.toml")
+        os.symlink("real.toml", os.path.join(self.repo, ".repo-gates.toml"))
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn(".repo-gates.toml: .repo-gates.toml is a symlink", result.err)
+
     def test_a_json_ignore_list_that_does_not_parse_is_an_error(self):
         self.write("knip.json", '{"ignore": ["a.ts",')
 

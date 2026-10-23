@@ -30,7 +30,8 @@ import tempfile
 from pathlib import Path
 
 from . import file_size, gitio
-from .config import Config, IgnoreList, Metric, Metrics
+from .config import PATH as CONFIG_PATH
+from .config import Config, IgnoreList, Metric, Metrics, regular_file
 from .gitio import GateError
 
 PYTHON = ("uv", "run", "--quiet", "--no-sync", "python")
@@ -214,18 +215,6 @@ def split_file_coupling(groups: dict[str, list[str]]) -> dict[str, float]:
     return result
 
 
-def regular_file(root: Path, rel: str) -> Path:
-    """root / rel, refused when it or a directory on the way to it is a symlink: the guard
-    judges the blob git stores at rel, which for a symlink is only the target's name."""
-    path = root
-    for part in Path(rel).parts:
-        path = path / part
-        if path.is_symlink():
-            raise GateError(f"{rel}: {path.relative_to(root)} is a symlink; the baseline and ignore lists "
-                            "must be regular files")
-    return path
-
-
 def ignore_list_size(root: Path, kind: str, options: dict) -> int:
     """Count the entries of one ignore list; a missing file has none."""
     path = regular_file(root, options["file"])
@@ -369,16 +358,18 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
     is not loosening; changing or removing one is, and so is defining a metric the merge
     base's baseline already holds, because the definition sets the direction check uses.
     A merge base without [metrics] has nothing to judge the first baseline by, so adding
-    [metrics] is loosening. A baseline or ignore-list file that is not a regular file at
-    head (a symlink, whose blob is its target's name) is loosening too.
+    [metrics] is loosening. A config, baseline or ignore-list file that is not a regular
+    file at head (a symlink, whose blob is its target's name) is loosening too: the metrics
+    commands read the working tree, which follows the link.
     """
+    link = _link_at(head, CONFIG_PATH)
+    found = [f"{CONFIG_PATH} is not a regular file at head: {link}"] if link else []
     if old.metrics is None:
         if new.metrics is None:
-            return []
-        return ["[metrics] added to .repo-gates.toml; its first baseline needs the label"]
+            return found
+        return [*found, "[metrics] added to .repo-gates.toml; its first baseline needs the label"]
     if new.metrics is None:
-        return ["[metrics] removed from .repo-gates.toml"]
-    found = []
+        return [*found, "[metrics] removed from .repo-gates.toml"]
     if new.metrics.baseline != old.metrics.baseline:
         found.append(f"metrics baseline moved: {old.metrics.baseline} -> {new.metrics.baseline}")
     if new.metrics.node_bin != old.metrics.node_bin:

@@ -498,6 +498,26 @@ class MetricsGuard(RepoCase):
         self.assertEqual(refused.code, 1)
         self.assertIn("vulture_whitelist.py is not a regular file at head: vulture_whitelist.py has mode 120000", refused.out)
 
+    def test_a_symlinked_config_needs_ratchet_loosen(self):
+        # The link's blob is its target's name, which reads to the guard as a config without
+        # [metrics]; the metrics commands would follow it to the file that adds [metrics].
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+            self.write(".github/workflows/ci.yml", workflow(PIN_A))
+        target = f'version = "{PIN_A}"'
+        self.write(target, f'version = "{PIN_A}"\n{METRICS}')
+        self.write("scripts/metrics-baseline.json", baseline(over_cap=999))
+        self.remove(".repo-gates.toml")
+        os.symlink(target, os.path.join(self.repo, ".repo-gates.toml"))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn(".repo-gates.toml is not a regular file at head: .repo-gates.toml has mode 120000",
+                      refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
     def test_moving_the_baseline_or_changing_node_bin_needs_ratchet_loosen(self):
         self.adopted_metrics()
         moved = METRICS.replace('baseline = "scripts/metrics-baseline.json"',

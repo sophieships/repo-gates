@@ -209,9 +209,10 @@ the label, and the `metrics` commands refuse to read one through a symlink or on
 is not a regular file (exit 2).
 The guard likewise refuses a metric's `cwd` or `node_bin` that is not a plain directory
 at head or lies behind a symlink or a submodule; one absent from the tree, such as an
-installed `node_modules/.bin`, passes. Any tracked path under `node_bin` or inside a
-`node_modules` or `.venv` directory anywhere in the tree is loosening too, because it
-would run in place of an installed tool or the Python the tools run in.
+installed `node_modules/.bin`, passes. Any tracked path under `node_bin`, or named
+`node_modules` or `.venv` (a symlink or submodule included) or inside such a directory
+anywhere in the tree, is loosening too, because it would run in place of an installed
+tool or the Python the tools run in.
 Adding a metric that the baseline does not hold, or an ignore list, passes.
 
 ## Config: `.repo-gates.toml`

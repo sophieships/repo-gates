@@ -592,6 +592,22 @@ class MetricsGuard(RepoCase):
         self.assertIn("tracked path under node_modules, .venv or node_bin at head: tools/knip", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
+    def test_a_tracked_venv_or_node_modules_entry_itself_needs_ratchet_loosen(self):
+        # uv runs the tools in a committed .venv symlink's target, so a .pth file there runs
+        # first; a gitlink named node_modules would supply the tools the same way.
+        self.adopted_metrics()
+        self.write("vendor/env/lib/hook.pth", "import os\n")
+        os.symlink("vendor/env", os.path.join(self.repo, ".venv"))
+        git(self.repo, "add", "-f", "vendor", ".venv")
+        git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{'c' * 40},web/node_modules")
+        git(self.repo, "commit", "-q", "-m", "change")  # add -A would drop the gitlink
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("tracked path under node_modules, .venv or node_bin at head: .venv", refused.out)
+        self.assertIn("tracked path under node_modules, .venv or node_bin at head: web/node_modules", refused.out)
+
     def test_a_node_bin_of_untracked_symlinks_passes(self):
         # Package managers install node_modules/.bin as symlinks; node_modules is not tracked.
         self.adopted_metrics()

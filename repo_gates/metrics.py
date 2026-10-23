@@ -398,12 +398,12 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
         if link:
             found.append(f"{path} is not a plain directory at head: {link}")
     # The tools and the Python they run in come from installed, untracked trees; a tracked
-    # file in one, or under node_bin, would run in their place.
+    # entry named node_modules or .venv (a symlink or a submodule too), one inside such a
+    # directory, or one under node_bin would run in their place.
     bins = {old.metrics.node_bin, new.metrics.node_bin}
     for path in gitio.git("ls-tree", "-r", "--full-tree", "--name-only", "-z", head).decode(
             errors="replace").split("\0"):
-        parts = path.split("/")
-        if {"node_modules", ".venv"} & set(parts[:-1]) or any(path.startswith(f"{b}/") for b in bins):
+        if {"node_modules", ".venv"} & set(path.split("/")) or any(path.startswith(f"{b}/") for b in bins):
             found.append(f"tracked path under node_modules, .venv or node_bin at head: {path}")
     base = _baseline_at(merge_base, old.metrics.baseline)
     for name in sorted(new.metrics.metrics.keys() - old.metrics.metrics.keys()):

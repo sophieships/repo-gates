@@ -19,8 +19,8 @@ Compares head with merge-base(base, head). Loosening is any of:
 - a metrics baseline value moved away from its target or dropped, a split group changed
   or dropped, an ignore list grown, any edit to an ignore list's file, a metric or
   ignore list changed or removed, the [metrics] table added, changed or removed, or a
-  config, baseline or ignore-list file that is not a regular file at head
-  (metrics.loosenings).
+  config, baseline or ignore-list file that is not a regular file at head, or a metric
+  cwd or node_bin that is not a plain directory there (metrics.loosenings).
 
 A pin that is not a full commit SHA, or that differs from `version`, fails whatever the
 labels say.

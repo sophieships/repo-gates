@@ -518,6 +518,47 @@ class MetricsGuard(RepoCase):
                       refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
+    def test_a_cwd_or_node_bin_made_a_symlink_needs_ratchet_loosen(self):
+        # The config is unchanged; the tools would run in, or from, the directories the
+        # links name.
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}\n'
+                                           '[metrics.metric."web.knip_findings"]\ntool = "knip"\ncwd = "web"\n')
+            self.write(".github/workflows/ci.yml", workflow(PIN_A))
+            self.write("scripts/metrics-baseline.json", baseline())
+            self.write("web/package.json", "{}\n")
+        self.write("elsewhere/package.json", "{}\n")
+        self.write("tools/knip", "#!/bin/sh\necho '{}'\n")
+        self.remove("web/package.json")
+        os.rmdir(os.path.join(self.repo, "web"))
+        os.symlink("elsewhere", os.path.join(self.repo, "web"))
+        os.symlink("tools", os.path.join(self.repo, "node_modules"))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("web is not a plain directory at head: web has mode 120000", refused.out)
+        self.assertIn("node_modules/.bin is not a plain directory at head: node_modules has mode 120000",
+                      refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_node_bin_of_untracked_symlinks_passes(self):
+        # Package managers install node_modules/.bin as symlinks; node_modules is not tracked.
+        self.adopted_metrics()
+        with self.on_main():
+            self.write(".gitignore", "node_modules/\n")
+        self.write("node_modules/knip/bin/knip.js", "#!/usr/bin/env node\n")
+        os.makedirs(os.path.join(self.repo, "node_modules/.bin"))
+        os.symlink("../knip/bin/knip.js", os.path.join(self.repo, "node_modules/.bin/knip"))
+        self.write("scripts/metrics-baseline.json", baseline(over_cap=180))
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
     def test_moving_the_baseline_or_changing_node_bin_needs_ratchet_loosen(self):
         self.adopted_metrics()
         moved = METRICS.replace('baseline = "scripts/metrics-baseline.json"',

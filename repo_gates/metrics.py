@@ -386,6 +386,15 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
         link = _link_at(head, path)
         if link:
             found.append(f"{path} is not a regular file at head: {link}")
+    # The tools run in each cwd and from node_bin; an installed node_modules is untracked,
+    # so its .bin symlinks are not in the tree.
+    dirs = {m.node_bin for m in (old.metrics, new.metrics)}
+    dirs |= {metric.options["cwd"] for m in (old.metrics, new.metrics) for metric in m.metrics.values()
+             if "cwd" in metric.options}
+    for path in sorted(dirs):
+        link = _link_at(head, path, directory=True)
+        if link:
+            found.append(f"{path} is not a plain directory at head: {link}")
     base = _baseline_at(merge_base, old.metrics.baseline)
     for name in sorted(new.metrics.metrics.keys() - old.metrics.metrics.keys()):
         if name in base.get("metrics", {}):
@@ -406,17 +415,18 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
     return found
 
 
-def _link_at(rev: str, path: str) -> str | None:
+def _link_at(rev: str, path: str, directory: bool = False) -> str | None:
     """Name the first part of path that is a symlink or a submodule at rev, or a leaf that
-    is not a regular file. A symlinked directory hides the path from git while check
-    follows it, so every prefix is read."""
-    parts = path.split("/")
+    is not a regular file (a directory when directory is set). A symlinked directory hides
+    the path from git while check follows it, so every prefix is read; a path absent at
+    rev ends the walk."""
+    parts, leaf = path.split("/"), ("040000",) if directory else ("100644", "100755")
     for i in range(1, len(parts) + 1):
         prefix = "/".join(parts[:i])
         mode = gitio.mode(rev, prefix)
         if mode is None:
             return None
-        if mode in ("120000", "160000") or (i == len(parts) and mode not in ("100644", "100755")):
+        if mode in ("120000", "160000") or (i == len(parts) and mode not in leaf):
             return f"{prefix} has mode {mode}"
     return None
 

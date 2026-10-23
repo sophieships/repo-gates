@@ -206,6 +206,9 @@ its target's name, so it refuses a config, baseline or ignore-list path that is 
 regular file at head, or that lies behind a symlinked directory or a submodule, without
 the label, and the `metrics` commands refuse to read one through a symlink or one that
 is not a regular file (exit 2).
+The guard likewise refuses a metric's `cwd` or `node_bin` that is not a plain directory
+at head or lies behind a symlink or a submodule; one absent from the tree, such as an
+installed `node_modules/.bin`, passes.
 Adding a metric that the baseline does not hold, or an ignore list, passes.
 
 ## Config: `.repo-gates.toml`

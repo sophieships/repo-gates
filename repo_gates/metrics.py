@@ -146,7 +146,12 @@ class Measurer:
         self.detail: dict[str, float] = {}
 
     def _cwd(self, metric: Metric) -> Path:
-        return self.root / metric.options.get("cwd", ".")
+        """The metric's cwd, checked first: subprocess raises the same FileNotFoundError for
+        a missing cwd as for a missing tool."""
+        cwd = metric.options.get("cwd", ".")
+        if not (self.root / cwd).is_dir():
+            raise GateError(f"{metric.tool}: its cwd {cwd} is not a directory")
+        return self.root / cwd
 
     def _bin(self, tool: str) -> str:
         return str(self.root / self.config.node_bin / tool)

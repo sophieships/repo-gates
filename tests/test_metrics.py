@@ -379,6 +379,16 @@ class Commands(RepoCase):
         self.assertEqual(result.code, 2)
         self.assertIn("could not read the output of jscpd", result.err)
 
+    def test_a_metric_cwd_absent_at_head_is_named(self):
+        # tools/knip is installed; subprocess raises the same FileNotFoundError for a
+        # missing cwd as for a missing program.
+        self.write(".repo-gates.toml", CONFIG.replace('tool = "knip"', 'tool = "knip"\ncwd = "web"'))
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("knip: its cwd web is not a directory", result.err)
+
     def test_a_clone_in_a_file_over_a_thousand_lines_is_counted(self):
         # jscpd 4.0.5 skips a file over --max-lines (default 1000) or --max-size (default
         # 100kb) without a word; with its defaults, the real jscpd counted 0 tokens for the

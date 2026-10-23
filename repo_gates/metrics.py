@@ -84,7 +84,7 @@ def run_tool(tool: str, cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (
         raise GateError(f"{cmd[0]} is not installed; install the repository's analysis tools first") from exc
     stderr = proc.stderr.decode(errors="replace")[-4000:]
     if proc.returncode not in ok_codes:
-        raise GateError(f"{' '.join(cmd[:5])} failed ({proc.returncode}) in {cwd}:\n{stderr}")
+        raise GateError(f"{tool} failed ({proc.returncode}) in {cwd}:\n{stderr}")
     if silent and proc.stderr:
         raise GateError(f"{tool} wrote to stderr in {cwd}; it skips a file it cannot parse, so its count "
                         f"would be low:\n{stderr}")

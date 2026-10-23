@@ -351,7 +351,7 @@ class Commands(RepoCase):
         result = self.cli("metrics", "measure")
 
         self.assertEqual(result.code, 2)
-        self.assertIn("failed (2)", result.err)
+        self.assertIn(f"knip failed (2) in {os.path.realpath(self.repo)}", result.err)
         self.assertIn("knip: config error", result.err)
 
     def test_knip_output_that_is_not_utf8_or_not_json_is_an_error(self):

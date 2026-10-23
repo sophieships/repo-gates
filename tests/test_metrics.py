@@ -646,13 +646,16 @@ module.exports = precinct;
 # As dependency-tree 11.5.0, which madge loads at startup and which loads precinct.
 FAKE_DEPENDENCY_TREE = 'const precinct = require("precinct");\nmodule.exports = (file) => precinct.paperwork(file);\n'
 # As madge 8.0.0 --json through dependency-tree, which catches the throw: a file whose
-# imports cannot be read has none, so a cycle through it disappears. Each run appends its
-# arguments to madge.log beside it.
+# imports cannot be read has none, so a cycle through it disappears. It reads the files in
+# root with one of the --extensions, and each run appends its arguments to madge.log
+# beside it.
 FAKE_MADGE = r"""#!/usr/bin/env node
 const fs = require("fs"), path = require("path"), tree = require("dependency-tree");
-fs.appendFileSync(path.join(__dirname, "madge.log"), process.argv.slice(2).join(" ") + "\n");
-const root = process.argv[process.argv.length - 1], deps = {};
-for (const name of fs.readdirSync(root).sort()) {
+const args = process.argv.slice(2);
+fs.appendFileSync(path.join(__dirname, "madge.log"), args.join(" ") + "\n");
+const extensions = args[args.indexOf("--extensions") + 1].split(",");
+const root = args[args.length - 1], deps = {};
+for (const name of fs.readdirSync(root).sort().filter((n) => extensions.includes(path.extname(n).slice(1)))) {
   try { deps[name.split(".")[0]] = tree(path.join(root, name)); } catch { deps[name.split(".")[0]] = []; }
 }
 console.log(JSON.stringify(deps));
@@ -703,6 +706,29 @@ class MadgeParseFailures(RepoCase):
         with open(os.path.join(self.repo, "tools/madge.log")) as f:
             self.assertEqual(f.read(), "--extensions ts,tsx --json src\n")
 
+    def test_madge_metrics_that_differ_only_in_root_or_extensions_each_measure_their_own_graph(self):
+        # src: a <-> b, 2 imports in the cycle; lib: a <-> b <-> c, 4 imports in the cycle;
+        # c.js <-> d.js is a second cycle in src that only "ts,js" reads.
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\nnode_bin = "tools"\n' + "".join(
+            f'[metrics.metric."{name}"]\ntool = "madge"\nroot = "{root}"\nextensions = "{ext}"\ncount = "{count}"\n'
+            for name, root, ext, count in (("src.edges", "src", "ts", "edges"), ("lib.edges", "lib", "ts", "edges"),
+                                           ("ts.cycles", "src", "ts", "cycles"),
+                                           ("ts_js.cycles", "src", "ts,js", "cycles"))))
+        for root in ("src", "lib"):
+            self.write(f"{root}/a.ts", "import { b } from './b';\n")
+        self.write("src/b.ts", "import { a } from './a';\n")
+        self.write("lib/b.ts", "import { a } from './a';\nimport { c } from './c';\n")
+        self.write("lib/c.ts", "import { b } from './b';\n")
+        self.write("src/c.js", "import { d } from './d';\n")
+        self.write("src/d.js", "import { c } from './c';\n")
+        self.commit()
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"],
+                         {"src.edges": 2, "lib.edges": 4, "ts.cycles": 1, "ts_js.cycles": 2})
+
     def test_a_madge_metric_without_count_counts_the_cycles(self):
         # a <-> b and b <-> c are two chains and one component.
         self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\nnode_bin = "tools"\n'
@@ -741,6 +767,9 @@ class MadgeParseFailures(RepoCase):
         for ext, message in (("ts", "src/b.ts: Expression expected."),
                              ("js", "could not parse content: Expression expected.")):
             with self.subTest(ext=ext):
+                self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\nnode_bin = "tools"\n'
+                                               f'[metrics.metric."cycles"]\ntool = "madge"\nroot = "src"\n'
+                                               f'extensions = "{ext}"\n')
                 self.write(f"src/a.{ext}", "import { b } from './b';\nexport const a = () => b;\n")
                 self.write(f"src/b.{ext}", "import { a } from './a';\nexport const b = (;\n")
                 self.commit()

@@ -158,6 +158,9 @@ Each metric names a tool. repo-gates runs it from the repository's environment a
 installs none of them: Python tools with `uv run --quiet --no-sync python -P` in the metric's
 `cwd` (`-P` keeps a module in the repository from replacing the tool; grimp gets a
 top-level package name, which it locates without importing, and no cache), Node tools from `node_bin` (default `node_modules/.bin`).
+`cwd`, `node_bin`, `baseline` and each ignore list's `file` are relative to the
+repository root, with no empty, `.` or `..` part and no trailing slash; any other form
+is a config error.
 
 | `tool` | Counts | Keys (required, then optional) |
 |---|---|---|

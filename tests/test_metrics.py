@@ -397,6 +397,29 @@ class Commands(RepoCase):
                 self.assertEqual(result.code, 2)
                 self.assertIn(message, result.err)
 
+    def test_a_path_that_is_not_canonical_is_a_config_error(self):
+        # git ls-tree lists a directory's children for "scripts/" and every root entry for
+        # ".", so the guard would judge such a path by an unrelated entry.
+        for table, message in (
+                ('baseline = "./b.json"\n', 'baseline must be a relative path'),
+                ('baseline = "/tmp/b.json"\n', 'baseline must be a relative path'),
+                ('baseline = "scripts/../b.json"\n', 'baseline must be a relative path'),
+                ('baseline = "b.json"\nnode_bin = "web/node_modules/.bin/"\n', 'node_bin must be a relative path'),
+                ('baseline = "b.json"\nnode_bin = "."\n', 'node_bin must be a relative path'),
+                ('baseline = "b.json"\n[metrics.metric."x"]\ntool = "knip"\ncwd = "scripts/"\n',
+                 'cwd must be a relative path'),
+                ('baseline = "b.json"\n[metrics.metric."x"]\ntool = "knip"\ncwd = "."\n',
+                 'cwd must be a relative path'),
+                ('baseline = "b.json"\n[metrics.ignore_list.x]\nkind = "lines"\nfile = "scripts//x.py"\n',
+                 'file must be a relative path')):
+            with self.subTest(table=table):
+                self.write(".repo-gates.toml", f'[metrics]\n{table}')
+
+                result = self.cli("metrics", "measure")
+
+                self.assertEqual(result.code, 2)
+                self.assertIn(message, result.err)
+
     def test_a_metric_with_an_unknown_tool_or_key_is_a_config_error(self):
         for table, message in (('tool = "pylint"\n', "tool must be one of grimp, vulture"),
                                ('tool = "grimp"\npackage = "app"\ncount = "edges"\n', "count must be cycles or modules"),

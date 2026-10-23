@@ -173,6 +173,8 @@ def _metrics(data: dict, where: str) -> Metrics | None:
         raise GateError(f"{where}: baseline must be the path of the baseline JSON file")
     if not isinstance(node_bin, str):
         raise GateError(f"{where}: node_bin must be a path")
+    _repo_path(baseline, "baseline", where)
+    _repo_path(node_bin, "node_bin", where)
     metrics = {}
     for name, spec in _table(table, "metric", where).items():
         at = f'{file} [metrics.metric."{name}"]'
@@ -188,6 +190,8 @@ def _metrics(data: dict, where: str) -> Metrics | None:
             raise GateError(f"{at}: package must be a top-level package name, got {options['package']!r}")
         if tool == "grimp" and options["count"] not in GRIMP_COUNTS:
             raise GateError(f"{at}: count must be cycles or modules, got {options['count']!r}")
+        if "cwd" in options:
+            _repo_path(options["cwd"], "cwd", at)
         metrics[name] = Metric(tool=tool, direction=direction, target=target, options=options)
     ignore_lists = {}
     for name, spec in _table(table, "ignore_list", where).items():
@@ -199,8 +203,17 @@ def _metrics(data: dict, where: str) -> Metrics | None:
                 re.compile(options["pattern"])
             except re.error as exc:
                 raise GateError(f"{at}: pattern is not a valid regular expression: {exc}") from exc
+        _repo_path(options["file"], "file", at)
         ignore_lists[name] = IgnoreList(kind=kind, options=options)
     return Metrics(baseline=baseline, node_bin=node_bin, metrics=metrics, ignore_lists=ignore_lists)
+
+
+def _repo_path(value: str, key: str, where: str) -> None:
+    """Refuse a path the guard cannot read with git ls-tree: for "scripts/" it lists the
+    directory's children and for "." every root entry, so an unrelated entry would answer."""
+    if any(part in ("", ".", "..") for part in value.split("/")):
+        raise GateError(f"{where}: {key} must be a relative path inside the repository with no empty, "
+                        f"'.' or '..' part and no trailing slash, got {value!r}")
 
 
 def _kind(spec: object, key: str, kinds: dict, where: str) -> str:

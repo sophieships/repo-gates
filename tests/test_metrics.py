@@ -635,6 +635,17 @@ class MadgeParseFailures(RepoCase):
                 self.assertIn("madge could not parse 1 file", result.err)
                 self.assertIn(message, result.err)
 
+    def test_a_temporary_directory_with_a_quote_and_a_backslash_in_its_name_works(self):
+        self.cycle("export const b = () => a;")
+        tmp = os.path.join(self.repo, 'tmp "quoted\\')
+        os.mkdir(tmp)
+
+        with mock.patch.object(tempfile, "tempdir", tmp):
+            result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"]["cycles"], 1)
+
     def test_a_preload_that_loads_precinct_first_still_reports_a_file_madge_cannot_parse(self):
         # An inherited NODE_OPTIONS preload of dependency-tree loads precinct; madge's
         # require of dependency-tree then comes from the cache, so the hook must be first.

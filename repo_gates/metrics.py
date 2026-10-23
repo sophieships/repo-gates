@@ -190,9 +190,11 @@ class Measurer:
             with tempfile.TemporaryDirectory() as tmp:
                 hook = Path(tmp) / "parse-hook.js"
                 hook.write_text(MADGE_HOOK)
-                # First, so that no inherited preload loads precinct before the hook.
+                # First, so that no inherited preload loads precinct before the hook; Node
+                # reads a backslash inside a double-quoted NODE_OPTIONS value as an escape.
+                quoted = str(hook).replace("\\", "\\\\").replace('"', '\\"')
                 env = {**os.environ, "NODE_DEBUG": "precinct",
-                       "NODE_OPTIONS": f'--require "{hook}" {os.environ.get("NODE_OPTIONS", "")}'.strip()}
+                       "NODE_OPTIONS": f'--require "{quoted}" {os.environ.get("NODE_OPTIONS", "")}'.strip()}
                 return madge_cycles(run_tool("madge", cmd, cwd, ok_codes=(0, 1), env=env, unparsed=MADGE_UNPARSED,
                                              hooked=MADGE_HOOKED))
         if tool == "knip":

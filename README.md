@@ -221,7 +221,7 @@ is a config error.
 | `grimp` | import cycles in a Python package, by `count` (below) | `package`, `count`; `cwd` |
 | `vulture` | findings | `paths`; `cwd`, `min_confidence` (60), `whitelist` |
 | `jscpd` | duplicated tokens (strict mode, 50 tokens, 5 lines; files up to 100,000,000 lines or 10 GB) | `paths`, `format`; `cwd`, `ignore`, `percent` (a detail key for the percentage) |
-| `madge` | import cycles under a JavaScript or TypeScript `root`, by `count` (below) | `root`, `count`; `cwd`, `extensions` (`ts,tsx`), `ts_config` |
+| `madge` | import cycles under a JavaScript or TypeScript `root`, by `count` (below) | `root`; `count` (`cycles`), `cwd`, `extensions` (`ts,tsx`), `ts_config` |
 | `knip` | unused files plus every issue entry; a row's `file` and `owners` are not issues | `cwd` |
 | `over_cap` | tracked files over the file-size cap that the cap does not skip | none |
 | `recorded` | a value stored with `record`, never measured | none |
@@ -234,6 +234,10 @@ component; a module importing itself is in none of the three. An import that joi
 cycles into one lowers `cycles` and raises `edges`, and an import added inside a cycle
 raises only `edges`, so a ratchet on `cycles` alone passes both. The tool runs once per
 package or root for all three counts.
+
+A madge metric without `count` counts `cycles`. Before repo-gates counted components it
+counted the chains `madge --circular` printed; each component holds at least one of
+those chains, so a baseline recorded as chains is never below the component count.
 
 A vulture run that writes to stderr is an error (exit 2): vulture reports a file it
 cannot parse there, such as one with a misplaced `# type:` comment, and leaves its

@@ -524,7 +524,6 @@ with open(os.path.join(opt("--output", "."), "jscpd-report.json"), "w") as f:
                                ('tool = "madge"\nroot = "src"\ncount = "chains"\n',
                                 "count must be cycles, modules or edges"),
                                ('tool = "grimp"\npackage = "app"\n', "missing key count"),
-                               ('tool = "madge"\nroot = "src"\n', "missing key count"),
                                ('tool = "grimp"\npackage = "app.core"\ncount = "cycles"\n',
                                 "package must be a top-level package name"),
                                ('tool = "knip"\npaths = ["src"]\n', "unknown key paths"),
@@ -703,6 +702,20 @@ class MadgeParseFailures(RepoCase):
         self.assertEqual(json.loads(result.out)["metrics"], {"cycles": 1, "modules": 3, "edges": 4})
         with open(os.path.join(self.repo, "tools/madge.log")) as f:
             self.assertEqual(f.read(), "--extensions ts,tsx --json src\n")
+
+    def test_a_madge_metric_without_count_counts_the_cycles(self):
+        # a <-> b and b <-> c are two chains and one component.
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\nnode_bin = "tools"\n'
+                                       '[metrics.metric."cycles"]\ntool = "madge"\nroot = "src"\n')
+        self.write("src/a.ts", "import { b } from './b';\n")
+        self.write("src/b.ts", "import { a } from './a';\nimport { c } from './c';\n")
+        self.write("src/c.ts", "import { b } from './b';\n")
+        self.commit()
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"], {"cycles": 1})
 
     def test_a_cycle_through_a_file_madge_cannot_parse_fails_the_run(self):
         for ext, message in (("ts", "src/b.ts: Expression expected."),

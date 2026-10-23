@@ -48,7 +48,7 @@ METRIC_TOOLS = {
     "grimp": ({"package", "count"}, {"cwd"}),
     "vulture": ({"paths"}, {"cwd", "min_confidence", "whitelist"}),
     "jscpd": ({"paths", "format"}, {"cwd", "ignore", "percent"}),
-    "madge": ({"root", "count"}, {"cwd", "extensions", "ts_config"}),
+    "madge": ({"root"}, {"cwd", "extensions", "ts_config", "count"}),
     "knip": (set(), {"cwd"}),
     "over_cap": (set(), set()),
     "recorded": (set(), set()),
@@ -195,6 +195,10 @@ def _metrics(data: dict, where: str) -> Metrics | None:
         # find_spec on a dotted name imports, and so runs, its parent packages.
         if tool == "grimp" and not options["package"].isidentifier():
             raise GateError(f"{at}: package must be a top-level package name, got {options['package']!r}")
+        # A madge metric written before count existed counted --circular's chains; each
+        # component holds at least one of them, so its baseline still holds for cycles.
+        if tool == "madge":
+            options.setdefault("count", "cycles")
         if tool in ("grimp", "madge") and options["count"] not in CYCLE_COUNTS:
             raise GateError(f"{at}: count must be cycles, modules or edges, got {options['count']!r}")
         if "cwd" in options:

@@ -102,7 +102,7 @@ class ToolOutput(unittest.TestCase):
     def test_jscpd_gives_the_duplicated_tokens_and_their_share(self):
         self.assertEqual(metrics.jscpd_totals(JSCPD_REPORT), (280, 4))
 
-    def test_the_grimp_script_prints_the_import_graph(self):
+    def test_the_grimp_script_prints_the_import_graph_repo_gates_counts(self):
         fake = ("class G:\n"
                 "    edges = {'a': {'b', 'c'}, 'b': {'a'}, 'c': set()}\n"
                 "    modules = set(edges)\n"
@@ -114,7 +114,13 @@ class ToolOutput(unittest.TestCase):
             out = subprocess.run([sys.executable, "-c", metrics.GRIMP_SCRIPT, "app"], capture_output=True,
                                  text=True, check=True, env={**os.environ, "PYTHONPATH": tmp}).stdout
 
-        self.assertEqual(json.loads(out), {"a": ["b", "c"], "b": ["a"], "c": []})
+        # a <-> b is one cycle of 2 modules and 2 imports; a -> c leaves it.
+        self.assertEqual(metrics.cycle_counts(metrics.import_graph("grimp", out)),
+                         {"cycles": 1, "modules": 2, "edges": 2})
+
+    def test_an_import_graph_with_an_import_that_is_not_a_string_is_an_error(self):
+        with self.assertRaisesRegex(GateError, "not an object of module -> imported modules"):
+            metrics.import_graph("grimp", '{"a": ["b", 1], "b": []}')
 
 
 # a <-> b and c -> d -> e -> c; b -> c links them one way, and f imports a from outside.
@@ -140,6 +146,10 @@ class CycleCounts(unittest.TestCase):
     def test_a_self_import_is_not_a_cycle(self):
         # f imports itself outside any cycle, and c inside one.
         self.assertEqual(self.counts(f=["f"], c=["c"]), {"cycles": 2, "modules": 5, "edges": 5})
+
+    def test_an_imported_module_the_graph_has_no_key_for_imports_nothing(self):
+        # x is imported but not listed: a module with no imports, so in no cycle.
+        self.assertEqual(metrics.cycle_counts({"a": ["b"], "b": ["a", "x"]}), {"cycles": 1, "modules": 2, "edges": 2})
 
     def test_a_cycle_longer_than_the_recursion_limit_is_counted(self):
         # m0 -> m1 -> ... -> m49999 -> m0.

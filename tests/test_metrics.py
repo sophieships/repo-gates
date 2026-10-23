@@ -389,7 +389,7 @@ class Commands(RepoCase):
         self.assertEqual(result.code, 2)
         self.assertIn("knip: its cwd web is not a directory", result.err)
 
-    def test_a_clone_in_a_file_over_a_thousand_lines_is_counted(self):
+    def test_a_clone_in_a_file_over_a_thousand_lines_or_over_100_kb_is_counted(self):
         # jscpd 4.0.5 skips a file over --max-lines (default 1000) or --max-size (default
         # 100kb) without a word; with its defaults, the real jscpd counted 0 tokens for the
         # clone below and 299 with high limits. The stand-in applies the same rule and
@@ -413,11 +413,14 @@ with open(os.path.join(opt("--output", "."), "jscpd-report.json"), "w") as f:
 """)
         os.chmod(os.path.join(self.repo, "tools/jscpd"), stat.S_IRWXU)
         self.write("src/long.ts", "".join(f"export const v{i} = {i};\n" for i in range(1100)) + "// CLONE\n")
+        # 500 lines, 131,996 bytes.
+        self.write("src/wide.ts", "".join(f"export const w{i:03d} = '{'x' * 240}';\n" for i in range(499))
+                   + "// CLONE" + " " * 251 + "\n")
 
         result = self.cli("metrics", "measure")
 
         self.assertEqual(result.code, 0, result.err)
-        self.assertEqual(json.loads(result.out)["metrics"]["web.clone_tokens"], 299)
+        self.assertEqual(json.loads(result.out)["metrics"]["web.clone_tokens"], 598)
 
     def test_an_ignore_list_with_a_bad_kind_or_pattern_is_a_config_error(self):
         for table, message in (('kind = "pattern"\nfile = "f"\npattern = "(app"\n',

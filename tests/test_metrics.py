@@ -301,6 +301,24 @@ class Commands(RepoCase):
                 self.assertEqual(result.code, 2)
                 self.assertIn(named, result.err)
 
+    def test_a_directory_at_the_baseline_or_an_ignore_list_path_is_an_error(self):
+        for path in ("scripts/metrics-baseline.json", "knip.json"):
+            with self.subTest(path=path):
+                saved = os.path.join(self.repo, "saved")
+                if os.path.exists(os.path.join(self.repo, path)):
+                    os.rename(os.path.join(self.repo, path), saved)
+                os.makedirs(os.path.join(self.repo, path, "inner"))
+                try:
+                    result = self.cli("metrics", "check")
+                finally:
+                    os.rmdir(os.path.join(self.repo, path, "inner"))
+                    os.rmdir(os.path.join(self.repo, path))
+                    if os.path.exists(saved):
+                        os.rename(saved, os.path.join(self.repo, path))
+
+                self.assertEqual(result.code, 2)
+                self.assertIn(f"{path} is not a regular file", result.err)
+
     def test_a_symlinked_config_is_an_error(self):
         # The guard reads the blob git stores at .repo-gates.toml, the link's target name.
         self.write("real.toml", CONFIG)

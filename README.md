@@ -201,7 +201,8 @@ an ignore list's file as loosening. `.repo-gates.toml`, the baseline and each ig
 list must be regular files: the guard reads the blob git stores, which for a symlink is
 its target's name, so it refuses a config, baseline or ignore-list path that is not a
 regular file at head, or that lies behind a symlinked directory or a submodule, without
-the label, and the `metrics` commands refuse to read one through a symlink (exit 2).
+the label, and the `metrics` commands refuse to read one through a symlink or one that
+is not a regular file (exit 2).
 Adding a metric that the baseline does not hold, or an ignore list, passes.
 
 ## Config: `.repo-gates.toml`

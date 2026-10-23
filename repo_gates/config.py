@@ -106,14 +106,17 @@ def load_worktree() -> Config:
 
 
 def regular_file(root: Path, rel: str) -> Path:
-    """root / rel, refused when it or a directory on the way to it is a symlink: the guard
-    judges the blob git stores at rel, which for a symlink is only the target's name."""
+    """root / rel, refused when it or a directory on the way to it is a symlink, or when it
+    exists and is not a regular file: the guard judges the blob git stores at rel, which
+    for a symlink is only the target's name."""
     path = root
     for part in Path(rel).parts:
         path = path / part
         if path.is_symlink():
             raise GateError(f"{rel}: {path.relative_to(root)} is a symlink; the guard reads the blob git "
                             "stores there, so it must be a regular file")
+    if path.exists() and not path.is_file():
+        raise GateError(f"{rel} is not a regular file")
     return path
 
 

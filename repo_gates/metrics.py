@@ -65,6 +65,31 @@ print(json.dumps({"cycles": len(out), "modules": sum(len(c) for c in out)}))
 """
 
 
+# madge reads imports through precinct and drops those of a file it cannot parse. precinct
+# reports a .js file it cannot parse only under NODE_DEBUG=precinct; for .ts and .tsx the
+# detective throws, and dependency-tree catches the error and logs it only under
+# NODE_DEBUG=tree, which writes gigabytes. This preload names each file whose imports
+# precinct.paperwork failed to read.
+MADGE_HOOK = """\
+const Module = require("module"), load = Module._load;
+Module._load = function (request) {
+  const exported = load.apply(this, arguments);
+  if (request === "precinct" && typeof exported.paperwork === "function" && !exported.paperwork.repoGates) {
+    const paperwork = exported.paperwork;
+    exported.paperwork = function (file) {
+      try { return paperwork.apply(this, arguments); } catch (error) {
+        process.stderr.write(`repo-gates: could not parse ${file}: ${error.message}\\n`);
+        throw error;
+      }
+    };
+    exported.paperwork.repoGates = true;
+  }
+  return exported;
+};
+"""
+MADGE_UNPARSED = re.compile(r"^(?:PRECINCT \d+: could not parse content: |repo-gates: could not parse ).*$", re.M)
+
+
 def python(*args: str) -> list[str]:
     """The repository's Python in safe-path mode: a module in the measured tree, such as a
     pull request's own vulture.py, cannot replace the installed tool. -W ignore, which
@@ -73,21 +98,28 @@ def python(*args: str) -> list[str]:
     return [*PYTHON, "-P", "-W", "ignore", *args]
 
 
-def run_tool(tool: str, cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (0,), silent: bool = False) -> str:
+def run_tool(tool: str, cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (0,), silent: bool = False,
+             env: dict[str, str] | None = None, unparsed: re.Pattern | None = None) -> str:
     """Run a measuring tool and return its stdout, which must be UTF-8; any other exit code
     is an error. When silent is set, anything the tool writes to stderr is an error too:
     vulture reports a file it cannot parse there, skips the file and exits as though it
-    had read it."""
+    had read it. Each line of stderr that unparsed matches is a file the tool could not
+    parse, which is an error as well."""
     try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True)
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, env=env)
     except FileNotFoundError as exc:
         raise GateError(f"{cmd[0]} is not installed; install the repository's analysis tools first") from exc
-    stderr = proc.stderr.decode(errors="replace")[-4000:]
+    full = proc.stderr.decode(errors="replace")
+    stderr = full[-4000:]
     if proc.returncode not in ok_codes:
         raise GateError(f"{tool} failed ({proc.returncode}) in {cwd}:\n{stderr}")
     if silent and proc.stderr:
         raise GateError(f"{tool} wrote to stderr in {cwd}; it skips a file it cannot parse, so its count "
                         f"would be low:\n{stderr}")
+    failed = unparsed.findall(full) if unparsed else []
+    if failed:
+        raise GateError(f"{tool} could not parse {len(failed)} file(s) in {cwd} and dropped their imports, "
+                        "so its count would be low:\n" + "\n".join(failed[:20]))
     return utf8(tool, proc.stdout)
 
 
@@ -140,7 +172,12 @@ class Measurer:
             if "ts_config" in options:
                 cmd += ["--ts-config", options["ts_config"]]
             cmd += ["--circular", "--json", options["root"]]
-            return madge_cycles(run_tool("madge", cmd, cwd, ok_codes=(0, 1)))
+            with tempfile.TemporaryDirectory() as tmp:
+                hook = Path(tmp) / "parse-hook.js"
+                hook.write_text(MADGE_HOOK)
+                env = {**os.environ, "NODE_DEBUG": "precinct",
+                       "NODE_OPTIONS": f'{os.environ.get("NODE_OPTIONS", "")} --require "{hook}"'.strip()}
+                return madge_cycles(run_tool("madge", cmd, cwd, ok_codes=(0, 1), env=env, unparsed=MADGE_UNPARSED))
         if tool == "knip":
             return knip_findings(run_tool("knip", [self._bin("knip"), "--no-config-hints", "--reporter", "json"],
                                           cwd, ok_codes=(0, 1)))

@@ -176,6 +176,11 @@ A vulture run that writes to stderr is an error (exit 2): vulture reports a file
 cannot parse there, such as one with a misplaced `# type:` comment, and leaves its
 findings out of the count. Python's own warnings, such as the `SyntaxWarning` for an
 invalid escape in a file vulture still reads, are ignored, whatever `PYTHONWARNINGS` says.
+A madge run that could not parse a file is an error too: madge drops that file's imports
+from its graph, which can hide a cycle. repo-gates runs madge with
+`NODE_DEBUG=precinct`, which reports a `.js` file precinct cannot parse, and a
+`--require` preload added to `NODE_OPTIONS` that names a `.ts` or `.tsx` file whose
+parser threw.
 
 Every metric also takes `direction` (`lower`, the default, or `higher`) and `target`.
 An ignore list is counted by `kind`: `lines` (non-blank lines not starting with `#`),

@@ -166,7 +166,7 @@ is a config error.
 |---|---|---|
 | `grimp` | import cycles (`count = "cycles"`) or modules in them (`"modules"`) in a Python package | `package`, `count`; `cwd` |
 | `vulture` | findings | `paths`; `cwd`, `min_confidence` (60), `whitelist` |
-| `jscpd` | duplicated tokens (strict mode, 50 tokens, 5 lines) | `paths`, `format`; `cwd`, `ignore`, `percent` (a detail key for the percentage) |
+| `jscpd` | duplicated tokens (strict mode, 50 tokens, 5 lines; files up to 100,000,000 lines or 10 GB) | `paths`, `format`; `cwd`, `ignore`, `percent` (a detail key for the percentage) |
 | `madge` | circular import chains | `root`; `cwd`, `extensions` (`ts,tsx`), `ts_config` |
 | `knip` | unused files plus every issue entry | `cwd` |
 | `over_cap` | tracked files over the file-size cap that the cap does not skip | none |

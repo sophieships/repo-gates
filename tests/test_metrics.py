@@ -379,6 +379,36 @@ class Commands(RepoCase):
         self.assertEqual(result.code, 2)
         self.assertIn("could not read the output of jscpd", result.err)
 
+    def test_a_clone_in_a_file_over_a_thousand_lines_is_counted(self):
+        # jscpd 4.0.5 skips a file over --max-lines (default 1000) or --max-size (default
+        # 100kb) without a word; with its defaults, the real jscpd counted 0 tokens for the
+        # clone below and 299 with high limits. The stand-in applies the same rule and
+        # reports 299 tokens per counted file that holds the clone.
+        self.write(".repo-gates.toml", CONFIG + '[metrics.metric."web.clone_tokens"]\ntool = "jscpd"\n'
+                                                'paths = ["src"]\nformat = "typescript"\n')
+        self.write("tools/jscpd", f"""#!{sys.executable}
+import json, os, sys
+args = sys.argv[1:]
+opt = lambda name, default: args[args.index(name) + 1] if name in args else default
+units = {{"kb": 1024, "mb": 1024 ** 2, "gb": 1024 ** 3}}
+size = opt("--max-size", "100kb")
+max_bytes = int(size[:-2]) * units[size[-2:]]
+tokens = 0
+for name in os.listdir("src"):
+    text = open(os.path.join("src", name)).read()
+    if len(text.splitlines()) <= int(opt("--max-lines", "1000")) and len(text) <= max_bytes and "CLONE" in text:
+        tokens += 299
+with open(os.path.join(opt("--output", "."), "jscpd-report.json"), "w") as f:
+    json.dump({{"statistics": {{"total": {{"duplicatedTokens": tokens, "percentageTokens": 1}}}}}}, f)
+""")
+        os.chmod(os.path.join(self.repo, "tools/jscpd"), stat.S_IRWXU)
+        self.write("src/long.ts", "".join(f"export const v{i} = {i};\n" for i in range(1100)) + "// CLONE\n")
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"]["web.clone_tokens"], 299)
+
     def test_an_ignore_list_with_a_bad_kind_or_pattern_is_a_config_error(self):
         for table, message in (('kind = "pattern"\nfile = "f"\npattern = "(app"\n',
                                 "pattern is not a valid regular expression"),

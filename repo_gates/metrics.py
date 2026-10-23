@@ -158,8 +158,11 @@ class Measurer:
 
     def _jscpd(self, metric: Metric, cwd: Path) -> tuple[int, float]:
         options = metric.options
+        # jscpd skips a file over 1,000 lines or 100 KB by default without a word, so the
+        # limits are set high enough to count every file.
         with tempfile.TemporaryDirectory() as tmp:
             cmd = [self._bin("jscpd"), "--mode", "strict", "--min-tokens", "50", "--min-lines", "5",
+                   "--max-lines", "100000000", "--max-size", "10gb",
                    "--format", options["format"], "--reporters", "json", "--output", tmp]
             if "ignore" in options:
                 cmd += ["--ignore", options["ignore"]]

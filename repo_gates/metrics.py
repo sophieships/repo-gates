@@ -397,12 +397,14 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
         link = _link_at(head, path, directory=True)
         if link:
             found.append(f"{path} is not a plain directory at head: {link}")
-    # A tracked file there would run as the tool; an installed node_bin is untracked.
-    for path in sorted({old.metrics.node_bin, new.metrics.node_bin}):
-        tracked = gitio.git("--literal-pathspecs", "ls-tree", "-r", "--full-tree", "--name-only", "-z", head,
-                            "--", path).decode(errors="replace").split("\0")
-        if tracked[0]:
-            found.append(f"{path} has tracked files at head: {', '.join(t for t in tracked[:5] if t)}")
+    # The tools and the Python they run in come from installed, untracked trees; a tracked
+    # file in one, or under node_bin, would run in their place.
+    bins = {old.metrics.node_bin, new.metrics.node_bin}
+    for path in gitio.git("ls-tree", "-r", "--full-tree", "--name-only", "-z", head).decode(
+            errors="replace").split("\0"):
+        parts = path.split("/")
+        if {"node_modules", ".venv"} & set(parts[:-1]) or any(path.startswith(f"{b}/") for b in bins):
+            found.append(f"tracked path under node_modules, .venv or node_bin at head: {path}")
     base = _baseline_at(merge_base, old.metrics.baseline)
     for name in sorted(new.metrics.metrics.keys() - old.metrics.metrics.keys()):
         if name in base.get("metrics", {}):

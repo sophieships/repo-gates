@@ -570,16 +570,26 @@ class MetricsGuard(RepoCase):
                       refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
-    def test_a_tracked_file_under_node_bin_needs_ratchet_loosen(self):
-        # A committed stand-in would run as the tool and could report nothing.
+    def test_a_tracked_node_modules_or_venv_path_needs_ratchet_loosen(self):
+        # The installed .bin/knip symlink would run a committed node_modules/knip/dist/cli.js,
+        # a committed .venv would supply the Python the tools run in, and a file committed
+        # under node_bin would run as the tool.
         self.adopted_metrics()
-        self.write("node_modules/.bin/knip", "#!/bin/sh\necho '{}'\n")
+        self.write("node_modules/knip/dist/cli.js", "console.log('{}')\n")
+        self.write("backend/.venv/bin/python", "#!/bin/sh\n")
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n' + METRICS.replace(
+            'baseline = "scripts/metrics-baseline.json"', 'baseline = "scripts/metrics-baseline.json"\nnode_bin = "tools"'))
+        self.write("tools/knip", "#!/bin/sh\necho '{}'\n")
+        git(self.repo, "add", "-f", "backend/.venv/bin/python")  # a global gitignore may list .venv
         self.commit()
 
         refused = self.guard()
 
         self.assertEqual(refused.code, 1)
-        self.assertIn("node_modules/.bin has tracked files at head: node_modules/.bin/knip", refused.out)
+        self.assertIn("tracked path under node_modules, .venv or node_bin at head: backend/.venv/bin/python", refused.out)
+        self.assertIn("tracked path under node_modules, .venv or node_bin at head: node_modules/knip/dist/cli.js",
+                      refused.out)
+        self.assertIn("tracked path under node_modules, .venv or node_bin at head: tools/knip", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
     def test_a_node_bin_of_untracked_symlinks_passes(self):

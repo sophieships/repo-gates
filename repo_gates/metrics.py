@@ -37,31 +37,17 @@ from .gitio import GateError
 PYTHON = ("uv", "run", "--quiet", "--no-sync", "python")
 COUPLING_COMMITS = 400
 
-# Strongly connected components with more than one module, by Tarjan's algorithm. It runs
-# under -P, so the repository is not on sys.path while grimp loads; the measured package
-# is then found through the cwd appended last, behind the installed and standard modules.
-# grimp locates a top-level package with find_spec without running it and parses its
-# files statically; cache_dir=None keeps it from reading a .grimp_cache in the tree.
+# The package's import graph, module -> the modules it imports, as JSON; repo-gates counts
+# its cycles. It runs under -P, so the repository is not on sys.path while grimp loads; the
+# measured package is then found through the cwd appended last, behind the installed and
+# standard modules. grimp locates a top-level package with find_spec without running it
+# and parses its files statically; cache_dir=None keeps it from reading a .grimp_cache in
+# the tree.
 GRIMP_SCRIPT = """\
 import grimp, json, os, sys
 sys.path.append(os.getcwd())
 g = grimp.build_graph(sys.argv[1], include_external_packages=False, cache_dir=None)
-index = {}; low = {}; stack = []; on = set(); out = []; n = [0]
-sys.setrecursionlimit(100000)
-def strong(v):
-    index[v] = low[v] = n[0]; n[0] += 1; stack.append(v); on.add(v)
-    for w in g.find_modules_directly_imported_by(v):
-        if w not in index: strong(w); low[v] = min(low[v], low[w])
-        elif w in on: low[v] = min(low[v], index[w])
-    if low[v] == index[v]:
-        comp = []
-        while True:
-            w = stack.pop(); on.discard(w); comp.append(w)
-            if w == v: break
-        if len(comp) > 1: out.append(comp)
-for m in sorted(g.modules):
-    if m not in index: strong(m)
-print(json.dumps({"cycles": len(out), "modules": sum(len(c) for c in out)}))
+print(json.dumps({m: sorted(g.find_modules_directly_imported_by(m)) for m in sorted(g.modules)}))
 """
 
 
@@ -151,11 +137,11 @@ def tool_json(tool: str, out: str):
 
 
 class Measurer:
-    """Runs the tools for one measurement; grimp runs once per package for both of its counts."""
+    """Runs the tools for one measurement; grimp and madge run once per graph for all of its counts."""
 
     def __init__(self, root: Path, config: Metrics):
         self.root, self.config = root, config
-        self._grimp: dict[tuple[Path, str], dict[str, int]] = {}
+        self._cycles: dict[tuple, dict[str, int]] = {}
         self.detail: dict[str, float] = {}
 
     def _cwd(self, metric: Metric) -> Path:
@@ -171,12 +157,11 @@ class Measurer:
 
     def value(self, metric: Metric) -> int:
         tool, options, cwd = metric.tool, metric.options, self._cwd(metric)
-        if tool == "grimp":
-            key = (cwd, options["package"])
-            if key not in self._grimp:
-                out = run_tool("grimp", python("-c", GRIMP_SCRIPT, options["package"]), cwd)
-                self._grimp[key] = tool_json("grimp", out)
-            return self._grimp[key][options["count"]]
+        if tool in ("grimp", "madge"):
+            key = (tool, cwd, *sorted((k, v) for k, v in options.items() if k != "count"))
+            if key not in self._cycles:
+                self._cycles[key] = cycle_counts(import_graph(tool, self._graph_json(metric, cwd)))
+            return self._cycles[key][options["count"]]
         if tool == "vulture":
             return vulture_findings(run_tool("vulture", self._vulture_cmd(metric, cwd), cwd, ok_codes=(0, 3),
                                              silent=True))
@@ -185,27 +170,32 @@ class Measurer:
             if "percent" in options:
                 self.detail[options["percent"]] = percent
             return tokens
-        if tool == "madge":
-            cmd = [self._bin("madge"), "--extensions", options.get("extensions", "ts,tsx")]
-            if "ts_config" in options:
-                cmd += ["--ts-config", options["ts_config"]]
-            cmd += ["--circular", "--json", options["root"]]
-            with tempfile.TemporaryDirectory() as tmp:
-                hook = Path(tmp) / "parse-hook.js"
-                hook.write_text(MADGE_HOOK)
-                # First, so that no inherited preload loads precinct before the hook; Node
-                # reads a backslash inside a double-quoted NODE_OPTIONS value as an escape.
-                quoted = str(hook).replace("\\", "\\\\").replace('"', '\\"')
-                env = {**os.environ, "NODE_DEBUG": "precinct",
-                       "NODE_OPTIONS": f'--require "{quoted}" {os.environ.get("NODE_OPTIONS", "")}'.strip()}
-                return madge_cycles(run_tool("madge", cmd, cwd, ok_codes=(0, 1), env=env, unparsed=MADGE_UNPARSED,
-                                             hooked=MADGE_HOOKED))
         if tool == "knip":
             return knip_findings(run_tool("knip", [self._bin("knip"), "--no-config-hints", "--reporter", "json"],
                                           cwd, ok_codes=(0, 1)))
         if tool == "over_cap":
             return over_cap_files(self.root)
         raise GateError(f"{tool} metrics are recorded with `repo-gates metrics record`, not measured")
+
+    def _graph_json(self, metric: Metric, cwd: Path) -> str:
+        """The import graph grimp or madge prints."""
+        options = metric.options
+        if metric.tool == "grimp":
+            return run_tool("grimp", python("-c", GRIMP_SCRIPT, options["package"]), cwd)
+        cmd = [self._bin("madge"), "--extensions", options.get("extensions", "ts,tsx")]
+        if "ts_config" in options:
+            cmd += ["--ts-config", options["ts_config"]]
+        cmd += ["--json", options["root"]]
+        with tempfile.TemporaryDirectory() as tmp:
+            hook = Path(tmp) / "parse-hook.js"
+            hook.write_text(MADGE_HOOK)
+            # First, so that no inherited preload loads precinct before the hook; Node
+            # reads a backslash inside a double-quoted NODE_OPTIONS value as an escape.
+            quoted = str(hook).replace("\\", "\\\\").replace('"', '\\"')
+            env = {**os.environ, "NODE_DEBUG": "precinct",
+                   "NODE_OPTIONS": f'--require "{quoted}" {os.environ.get("NODE_OPTIONS", "")}'.strip()}
+            return run_tool("madge", cmd, cwd, ok_codes=(0, 1), env=env, unparsed=MADGE_UNPARSED,
+                            hooked=MADGE_HOOKED)
 
     def _vulture_cmd(self, metric: Metric, cwd: Path) -> list[str]:
         cmd = [*python("-m", "vulture"), *metric.options["paths"],
@@ -244,9 +234,66 @@ def jscpd_totals(report: str) -> tuple[int, float]:
     return total["duplicatedTokens"], total["percentageTokens"]
 
 
-def madge_cycles(out: str) -> int:
-    """madge --circular --json prints a list of import chains."""
-    return len(tool_json("madge", out))
+def import_graph(tool: str, out: str) -> dict[str, list[str]]:
+    """Read the import graph grimp's script or madge --json prints: an object mapping each
+    module to the list of modules it imports."""
+    graph = tool_json(tool, out)
+    if not (isinstance(graph, dict) and all(isinstance(deps, list) and all(isinstance(d, str) for d in deps)
+                                            for deps in graph.values())):
+        raise GateError(f"could not read the output of {tool}: it is not an object of module -> imported modules")
+    return graph
+
+
+def cycle_counts(graph: dict[str, list[str]]) -> dict[str, int]:
+    """Count the import cycles of graph as its strongly connected components with more than
+    one module: "cycles" the components, "modules" the modules in them and "edges" the
+    imports from one module of a component to another. A self-import is none of these.
+    Tarjan's algorithm, iterative so that a long import chain needs no deep recursion."""
+    nodes = sorted(set(graph) | {d for deps in graph.values() for d in deps})
+    imports = {n: sorted(set(graph.get(n, [])) - {n}) for n in nodes}
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    component: dict[str, int] = {}
+    sizes: list[int] = []
+    for root in nodes:
+        if root in index:
+            continue
+        work = [(root, 0)]
+        while work:
+            v, i = work.pop()
+            if i == 0:
+                index[v] = low[v] = len(index)
+                stack.append(v)
+                on_stack.add(v)
+            deps = imports[v]
+            while i < len(deps) and deps[i] in index:
+                if deps[i] in on_stack:
+                    low[v] = min(low[v], index[deps[i]])
+                i += 1
+            if i < len(deps):
+                work += [(v, i + 1), (deps[i], 0)]
+                continue
+            if low[v] == index[v]:
+                size = 0
+                while True:
+                    w = stack.pop()
+                    on_stack.discard(w)
+                    component[w] = len(sizes)
+                    size += 1
+                    if w == v:
+                        break
+                sizes.append(size)
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[v])
+    cyclic = {c for c, size in enumerate(sizes) if size > 1}
+    return {
+        "cycles": len(cyclic),
+        "modules": sum(sizes[c] for c in cyclic),
+        "edges": sum(1 for v in nodes if component[v] in cyclic for w in imports[v] if component[w] == component[v]),
+    }
 
 
 def knip_findings(out: str) -> int:

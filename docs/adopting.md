@@ -335,10 +335,31 @@ without `ratchet-loosen`.
    count = "modules"
    target = 0
 
+   [metrics.metric."python.cycle_imports"]
+   tool = "grimp"
+   package = "vocal_analyzer"
+   count = "edges"
+   target = 0
+
    [metrics.metric."web.import_cycles"]
    tool = "madge"
    root = "web/app"
    ts_config = "tsconfig.json"
+   count = "cycles"
+   target = 0
+
+   [metrics.metric."web.modules_in_cycles"]
+   tool = "madge"
+   root = "web/app"
+   ts_config = "tsconfig.json"
+   count = "modules"
+   target = 0
+
+   [metrics.metric."web.cycle_imports"]
+   tool = "madge"
+   root = "web/app"
+   ts_config = "tsconfig.json"
+   count = "edges"
    target = 0
 
    [metrics.metric."python.clone_tokens"]

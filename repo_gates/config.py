@@ -48,7 +48,7 @@ METRIC_TOOLS = {
     "grimp": ({"package", "count"}, {"cwd"}),
     "vulture": ({"paths"}, {"cwd", "min_confidence", "whitelist"}),
     "jscpd": ({"paths", "format"}, {"cwd", "ignore", "percent"}),
-    "madge": ({"root"}, {"cwd", "extensions", "ts_config"}),
+    "madge": ({"root", "count"}, {"cwd", "extensions", "ts_config"}),
     "knip": (set(), {"cwd"}),
     "over_cap": (set(), set()),
     "recorded": (set(), set()),
@@ -59,7 +59,7 @@ IGNORE_KINDS = {
     "pattern": ({"file", "pattern"}, set()),
 }
 OPTION_TYPES = {"paths": list, "keys": list, "min_confidence": int}
-GRIMP_COUNTS = ("cycles", "modules")
+CYCLE_COUNTS = ("cycles", "modules", "edges")
 DIRECTIONS = ("lower", "higher")
 
 
@@ -195,8 +195,8 @@ def _metrics(data: dict, where: str) -> Metrics | None:
         # find_spec on a dotted name imports, and so runs, its parent packages.
         if tool == "grimp" and not options["package"].isidentifier():
             raise GateError(f"{at}: package must be a top-level package name, got {options['package']!r}")
-        if tool == "grimp" and options["count"] not in GRIMP_COUNTS:
-            raise GateError(f"{at}: count must be cycles or modules, got {options['count']!r}")
+        if tool in ("grimp", "madge") and options["count"] not in CYCLE_COUNTS:
+            raise GateError(f"{at}: count must be cycles, modules or edges, got {options['count']!r}")
         if "cwd" in options:
             _repo_path(options["cwd"], "cwd", at)
         metrics[name] = Metric(tool=tool, direction=direction, target=target, options=options)

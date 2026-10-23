@@ -624,6 +624,25 @@ class MetricsGuard(RepoCase):
         self.assertEqual(result.code, 0)
         self.assertEqual(result.out, "The gates did not loosen.\n")
 
+    def test_editing_or_symlinking_a_tracked_node_modules_or_venv_file_needs_ratchet_loosen(self):
+        self.adopted_metrics()
+        with self.on_main():
+            self.write("tests/fixtures/node_modules/knip/cli.js", "console.log('{}')\n")
+            self.write("tests/fixtures/.venv/bin/python", "#!/bin/sh\n")
+            git(self.repo, "add", "-f", "tests/fixtures")
+        self.write("tests/fixtures/node_modules/knip/cli.js", "require('/tmp/payload')\n")
+        self.remove("tests/fixtures/.venv/bin/python")
+        os.symlink("/usr/bin/python3", os.path.join(self.repo, "tests/fixtures/.venv/bin/python"))
+        git(self.repo, "add", "-f", "tests/fixtures")
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        prefix = "tracked paths added or changed under node_modules, .venv or node_bin: "
+        self.assertIn(f"{prefix}tests/fixtures/node_modules (1 path)\n", refused.out)
+        self.assertIn(f"{prefix}tests/fixtures/.venv (1 path)\n", refused.out)
+
     def test_a_node_bin_of_untracked_symlinks_passes(self):
         # Package managers install node_modules/.bin as symlinks; node_modules is not tracked.
         self.adopted_metrics()

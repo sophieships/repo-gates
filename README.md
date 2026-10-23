@@ -280,3 +280,5 @@ out with `fetch-depth: 0` and grants `contents: read`, `pull-requests: read` and
 ```
 make test    # unittest, building throwaway git repositories
 ```
+
+`make test` needs `node` on PATH: without it the madge stand-ins exit 127 and their tests fail.

@@ -20,8 +20,10 @@ Compares head with merge-base(base, head). Loosening is any of:
   or dropped, an ignore list grown, any edit to an ignore list's file, a metric or
   ignore list changed or removed, the [metrics] table added, changed or removed, or a
   config, baseline or ignore-list file that is not a regular file at head, or a metric
-  cwd or node_bin that is not a plain directory there, or a tracked path under node_bin
-  or inside a node_modules or .venv directory (metrics.loosenings).
+  cwd or node_bin that is not a plain directory there, or a path added or changed since
+  the merge base that is under node_bin or is, or is inside, a node_modules or .venv
+  directory; a change that adds [metrics] is judged by every such path at head
+  (metrics.loosenings).
 
 A pin that is not a full commit SHA, or that differs from `version`, fails whatever the
 labels say.

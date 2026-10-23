@@ -683,6 +683,20 @@ class MadgeParseFailures(RepoCase):
         self.assertEqual(result.code, 0, result.err)
         self.assertEqual(json.loads(result.out)["metrics"]["cycles"], 1)
 
+    def test_a_precinct_whose_paperwork_cannot_be_replaced_fails_the_run(self):
+        # As esbuild's CommonJS output: an export is a getter with no setter.
+        self.write("tools/node_modules/precinct/index.js", FAKE_PRECINCT.replace(
+            "module.exports = precinct;",
+            'const paperwork = precinct.paperwork;\ndelete precinct.paperwork;\n'
+            'Object.defineProperty(precinct, "paperwork", { get: () => paperwork, enumerable: true });\n'
+            "module.exports = precinct;"))
+        self.cycle("export const b = (;")
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("madge loaded its parser where repo-gates' hook could not wrap it", result.err)
+
 
 class ShadowedTools(RepoCase):
     """A module in the measured repository must not stand in for an installed tool."""

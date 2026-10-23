@@ -77,15 +77,18 @@ const Module = require("module"), load = Module._load;
 Module._load = function (request) {
   const exported = load.apply(this, arguments);
   if (request === "precinct" && typeof exported.paperwork === "function" && !exported.paperwork.repoGates) {
-    process.stderr.write("\\nrepo-gates: precinct hooked\\n");
     const paperwork = exported.paperwork;
-    exported.paperwork = function (file) {
+    const wrapper = function (file) {
       try { return paperwork.apply(this, arguments); } catch (error) {
         process.stderr.write(`repo-gates: could not parse ${file}: ${error.message}\\n`);
         throw error;
       }
     };
-    exported.paperwork.repoGates = true;
+    exported.paperwork = wrapper;
+    if (exported.paperwork === wrapper) {
+      wrapper.repoGates = true;
+      process.stderr.write("\\nrepo-gates: precinct hooked\\n");
+    }
   }
   return exported;
 };

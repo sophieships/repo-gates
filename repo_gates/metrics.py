@@ -67,8 +67,10 @@ print(json.dumps({"cycles": len(out), "modules": sum(len(c) for c in out)}))
 
 def python(*args: str) -> list[str]:
     """The repository's Python in safe-path mode: a module in the measured tree, such as a
-    pull request's own vulture.py, cannot replace the installed tool."""
-    return [*PYTHON, "-P", *args]
+    pull request's own vulture.py, cannot replace the installed tool. -W ignore, which
+    takes precedence over PYTHONWARNINGS, keeps a warning such as the SyntaxWarning for an
+    invalid escape off stderr, where vulture reports a file it cannot parse."""
+    return [*PYTHON, "-P", "-W", "ignore", *args]
 
 
 def run_tool(tool: str, cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (0,), silent: bool = False) -> str:

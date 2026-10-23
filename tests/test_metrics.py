@@ -467,6 +467,69 @@ class VultureSkips(RepoCase):
         self.assertIn('app/b.py:6: invalid syntax at "print("hi")  # type: int"', result.err)
 
 
+# Parses each file as vulture 2.14 does, reports a SyntaxError on stderr and skips the
+# file, and prints one finding per file it read.
+PARSING_VULTURE = r'''import ast, os, sys
+found = 0
+for top in sys.argv[1:sys.argv.index("--min-confidence")]:
+    for name in sorted(os.listdir(top)):
+        path = os.path.join(top, name)
+        with open(path) as f:
+            source = f.read()
+        try:
+            ast.parse(source, path, type_comments=True)
+        except SyntaxError as exc:
+            print(f"{path}:{exc.lineno}: {exc.msg}", file=sys.stderr)
+            continue
+        print(f"{path}:1: unused import 'os' (90% confidence)")
+        found += 1
+sys.exit(3 if found else 0)
+'''
+
+
+class VultureWarnings(RepoCase):
+    def setUp(self):
+        super().setUp()
+        self._site = tempfile.TemporaryDirectory()
+        os.makedirs(os.path.join(self._site.name, "vulture"))
+        with open(os.path.join(self._site.name, "vulture", "__main__.py"), "w") as f:
+            f.write(PARSING_VULTURE)
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\n'
+                                       '[metrics.metric."dead"]\ntool = "vulture"\npaths = ["app"]\n')
+        self.write("app/a.py", "import os\n")
+        self.write("app/b.py", 'import re\nDIGITS = re.compile("\\d+")\n')
+
+    def tearDown(self):
+        self._site.cleanup()
+        super().tearDown()
+
+    def measure(self, warnings: str = ""):
+        with mock.patch.object(metrics, "PYTHON", (sys.executable,)), \
+                mock.patch.dict(os.environ, {"PYTHONPATH": self._site.name, "PYTHONWARNINGS": warnings}):
+            return self.cli("metrics", "measure")
+
+    def test_a_file_with_an_invalid_escape_is_counted(self):
+        # Python writes a SyntaxWarning for "\d" to stderr and still parses the file;
+        # PYTHONWARNINGS=error, as a CI job might set, makes the warning a SyntaxError.
+        self.commit()
+        for warnings in ("", "error"):
+            with self.subTest(PYTHONWARNINGS=warnings):
+                result = self.measure(warnings)
+
+                self.assertEqual(result.code, 0, result.err)
+                self.assertEqual(json.loads(result.out)["metrics"], {"dead": 2})
+
+    def test_a_type_comment_vulture_cannot_parse_still_fails_the_run(self):
+        self.write("app/c.py", 'print("hi")  # type: int\n')
+        self.commit()
+
+        result = self.measure()
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("vulture wrote to stderr", result.err)
+        self.assertIn("app/c.py:1:", result.err)
+
+
 class ShadowedTools(RepoCase):
     """A module in the measured repository must not stand in for an installed tool."""
 

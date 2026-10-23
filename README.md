@@ -222,7 +222,7 @@ is a config error.
 | `vulture` | findings | `paths`; `cwd`, `min_confidence` (60), `whitelist` |
 | `jscpd` | duplicated tokens (strict mode, 50 tokens, 5 lines; files up to 100,000,000 lines or 10 GB) | `paths`, `format`; `cwd`, `ignore`, `percent` (a detail key for the percentage) |
 | `madge` | import cycles under a JavaScript or TypeScript `root`, by `count` (below) | `root`, `count`; `cwd`, `extensions` (`ts,tsx`), `ts_config` |
-| `knip` | unused files plus every issue entry | `cwd` |
+| `knip` | unused files plus every issue entry; a row's `file` and `owners` are not issues | `cwd` |
 | `over_cap` | tracked files over the file-size cap that the cap does not skip | none |
 | `recorded` | a value stored with `record`, never measured | none |
 

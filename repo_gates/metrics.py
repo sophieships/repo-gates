@@ -296,13 +296,19 @@ def cycle_counts(graph: dict[str, list[str]]) -> dict[str, int]:
     }
 
 
+# The keys of a knip JSON row that describe the file rather than list its issues; knip 6's
+# reporter adds owners when the repository has a CODEOWNERS file. Every other key is an
+# issue type, so a type a later knip adds is counted.
+KNIP_ROW_METADATA = {"file", "owners"}
+
+
 def knip_findings(out: str) -> int:
-    """Count every unused file and every entry under each issue knip reports."""
+    """Count every unused file and every entry under each issue type knip reports."""
     report = tool_json("knip", out)
     count = len(report.get("files", []))
     for issue in report.get("issues", []):
-        for value in issue.values():
-            if isinstance(value, (list, dict)):
+        for key, value in issue.items():
+            if key not in KNIP_ROW_METADATA and isinstance(value, (list, dict)):
                 count += len(value)
     return count
 

@@ -75,6 +75,20 @@ class ToolOutput(unittest.TestCase):
         # 2 files, 1 dependency, 2 exports, 1 type.
         self.assertEqual(metrics.knip_findings(KNIP_OUT), 6)
 
+    def test_knip_leaves_the_owners_of_each_row_out(self):
+        # As knip 6.41 with a CODEOWNERS file: each row names its owners.
+        report = json.loads(KNIP_OUT)
+        for row in report["issues"]:
+            row["owners"] = [{"name": "@reviewer"}, {"name": "@sophie"}]
+
+        self.assertEqual(metrics.knip_findings(json.dumps(report)), 6)
+
+    def test_knip_counts_an_issue_type_it_has_not_seen(self):
+        report = json.loads(KNIP_OUT)
+        report["issues"][0]["catalog"] = [{"name": "react"}]
+
+        self.assertEqual(metrics.knip_findings(json.dumps(report)), 7)
+
     def test_jscpd_gives_the_duplicated_tokens_and_their_share(self):
         self.assertEqual(metrics.jscpd_totals(JSCPD_REPORT), (280, 4))
 

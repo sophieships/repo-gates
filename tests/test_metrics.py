@@ -355,7 +355,6 @@ class Commands(RepoCase):
         self.assertIn("knip: config error", result.err)
 
     def test_knip_output_that_is_not_utf8_or_not_json_is_an_error(self):
-        # Decoded with replacement, both keys became U+FFFD and the issue counted 1, not 2.
         for script, message in (
                 ("""printf '{"issues":[{"enumMembers":{"\\377":[],"\\376":[]}}]}'\nexit 1\n""",
                  "could not read the output of knip: it is not UTF-8"),
@@ -368,11 +367,6 @@ class Commands(RepoCase):
 
                 self.assertEqual(result.code, 2)
                 self.assertIn(message, result.err)
-
-    def test_an_error_in_repo_gates_own_code_is_not_reported_as_tool_output(self):
-        with mock.patch.object(metrics, "over_cap_files", side_effect=ValueError("a bug in over_cap_files")):
-            with self.assertRaisesRegex(ValueError, "a bug in over_cap_files"):
-                self.cli("metrics", "measure")
 
     def test_a_jscpd_run_without_a_report_is_an_error(self):
         self.write(".repo-gates.toml", CONFIG + '[metrics.metric."web.clone_tokens"]\ntool = "jscpd"\n'

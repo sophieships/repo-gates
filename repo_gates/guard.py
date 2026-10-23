@@ -3,8 +3,12 @@
 Compares head with merge-base(base, head). Loosening is any of:
 
 - notice_only turned on in .repo-gates.toml;
-- a file's limit raised: its allowance, else the cap, for every path named in either
-  config;
+- an allowance added or raised: above the old allowance, or above the cap when there
+  was none, whatever the ceilings say;
+- a ceiling added or raised: above the old ceiling, or, when there was none, above the
+  larger of the cap and the file's size at the merge base, whatever the allowances say;
+- a file renamed onto a path that has a ceiling, new or old;
+- an allowance removed from a file over the cap;
 - a file at head that is production, or inside the file-size cap, under the merge
   base's attributes and is not under head's (a rule added, removed or reordered);
 - a .gitattributes rule added that sets size-class (other than production), binary,
@@ -52,22 +56,25 @@ LOOSE_STATES = {
 }
 
 
-def config_loosenings(old: Config, new: Config) -> list[str]:
+def config_loosenings(old: Config, new: Config, merge_base: str) -> list[str]:
+    """Allowances and ceilings are compared each on its own, so swapping one for the
+    other is judged by what the new one allows."""
     found = []
     if new.notice_only and not old.notice_only:
         found.append("size.notice_only turned on")
-    old_limits, new_limits = file_size.limits(old), file_size.limits(new)
-    for path in sorted(old_limits.keys() | new_limits.keys()):
-        before, after = _file_limit(old_limits, path), _file_limit(new_limits, path)
+    for path, n in sorted(new.allowances.items()):
+        after = min(n, file_size.ALLOWANCE_MAX)
+        before = min(old.allowances[path], file_size.ALLOWANCE_MAX) if path in old.allowances else file_size.CAP
         if after > before:
-            found.append(f"file limit raised: {path} {before:,} -> {after:,} bytes")
+            found.append(f"file limit raised: {path} {before:,} -> {after:,} bytes (allowance)")
+    for path, after in sorted(new.ceilings.items()):
+        # Without a ceiling, an over-cap file is held to its size, so a new ceiling below
+        # that size tightens.
+        before = (old.ceilings[path] if path in old.ceilings
+                  else max(file_size.CAP, gitio.blob_size(merge_base, path) or 0))
+        if after > before:
+            found.append(f"file limit raised: {path} {before:,} -> {after:,} bytes (ceiling)")
     return found
-
-
-def _file_limit(limits: dict[str, int], path: str) -> int:
-    """The most bytes path may have: its allowance, else the cap. A file at or under the
-    cap always passes, so an allowance below the cap counts as the cap."""
-    return max(limits.get(path, file_size.CAP), file_size.CAP)
 
 
 def _split_rule(line: str) -> tuple[str, list[str]] | None:
@@ -210,9 +217,13 @@ def pin_errors(new: Config, steps: list[tuple[str, str, str]]) -> list[str]:
 
 def loosenings(old: Config, new: Config, merge_base: str, head: str,
                old_steps: list, new_steps: list) -> list[str]:
-    found = config_loosenings(old, new)
-    # Without an allowance, an over-cap file is held only to its old size.
-    for path in sorted(file_size.limits(old).keys() - file_size.limits(new).keys()):
+    found = config_loosenings(old, new, merge_base)
+    found += [f"renamed onto a ceiling: {source} -> {path}"
+              for path, source in file_size.changed_paths(merge_base, head)
+              if source != path and path in new.ceilings]
+    # Without an allowance, an over-cap file is held only to its old size, which is
+    # looser. A ceiling never forces a shrink, so removing one never loosens.
+    for path in sorted(old.allowances.keys() - new.allowances.keys()):
         size = gitio.blob_size(head, path)
         if size is not None and size > file_size.CAP:
             found.append(f"file limit removed: {path} is {size:,} bytes, over the cap")

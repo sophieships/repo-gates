@@ -6,6 +6,7 @@
     notice_only = false    # true: report a block without failing (for a first week)
 
     [file_size.allowances]  # files judged to be one unit: path = bytes
+    [file_size.ceilings]    # files already over the cap: path = bytes
 
     [metrics]               # the architecture-metrics ratchet; see metrics.py
     baseline = "scripts/metrics-baseline.json"
@@ -89,6 +90,7 @@ class Config:
     version: str | None = None
     notice_only: bool = False
     allowances: dict[str, int] = field(default_factory=dict)
+    ceilings: dict[str, int] = field(default_factory=dict)
     metrics: Metrics | None = None
 
 
@@ -99,9 +101,14 @@ def load(rev: str | None) -> Config:
     return parse(raw.decode() if raw is not None else "", where)
 
 
+def worktree_path() -> Path:
+    """The config file in the working tree at the repository root, as regular_file checks it."""
+    return regular_file(Path(gitio.text("rev-parse", "--show-toplevel").strip()), PATH)
+
+
 def load_worktree() -> Config:
     """Read the config in the working tree at the repository root, as the metrics commands do."""
-    path = regular_file(Path(gitio.text("rev-parse", "--show-toplevel").strip()), PATH)
+    path = worktree_path()
     return parse(path.read_text() if path.exists() else "", PATH)
 
 
@@ -129,7 +136,7 @@ def parse(source: str, where: str = PATH) -> Config:
     file_size = _table(data, "file_size", where)
     _known(data, {"version", "size", "file_size", "metrics"}, where)
     _known(size, {"notice_only"}, f"{where} [size]")
-    _known(file_size, {"allowances"}, f"{where} [file_size]")
+    _known(file_size, {"allowances", "ceilings"}, f"{where} [file_size]")
 
     version = data.get("version")
     if version is not None and not (isinstance(version, str) and SHA.match(version)):
@@ -137,8 +144,8 @@ def parse(source: str, where: str = PATH) -> Config:
     notice_only = size.get("notice_only", False)
     if not isinstance(notice_only, bool):
         raise GateError(f"{where}: size.notice_only must be true or false")
-    return Config(version=version, notice_only=notice_only, allowances=_allowances(file_size, where),
-                  metrics=_metrics(data, where))
+    return Config(version=version, notice_only=notice_only, allowances=_byte_limits(file_size, "allowances", where),
+                  ceilings=_byte_limits(file_size, "ceilings", where), metrics=_metrics(data, where))
 
 
 def _table(data: dict, key: str, where: str) -> dict:
@@ -154,12 +161,12 @@ def _known(table: dict, keys: set[str], where: str) -> None:
         raise UnknownKeyError(f"{where}: unknown key {', '.join(unknown)}; known: {', '.join(sorted(keys))}")
 
 
-def _allowances(file_size: dict, where: str) -> dict[str, int]:
-    allowances = _table(file_size, "allowances", f"{where} [file_size]")
-    for path, value in allowances.items():
+def _byte_limits(file_size: dict, key: str, where: str) -> dict[str, int]:
+    limits = _table(file_size, key, f"{where} [file_size]")
+    for path, value in limits.items():
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise GateError(f"{where} [file_size.allowances]: {path} must be a positive integer, got {value!r}")
-    return dict(allowances)
+            raise GateError(f"{where} [file_size.{key}]: {path} must be a positive integer, got {value!r}")
+    return dict(limits)
 
 
 def _metrics(data: dict, where: str) -> Metrics | None:

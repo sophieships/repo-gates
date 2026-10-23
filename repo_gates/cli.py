@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import config, file_size, gitio, guard, metrics, size
+from . import ceilings, config, file_size, gitio, guard, metrics, size
 from .gitio import GateError
 
 
@@ -25,6 +25,11 @@ def parser() -> argparse.ArgumentParser:
     mode = f.add_mutually_exclusive_group(required=True)
     mode.add_argument("--staged", action="store_true", help="check the index against HEAD (pre-commit hook)")
     mode.add_argument("--range", nargs=2, metavar=("BASE", "HEAD"), help="check merge-base(BASE, HEAD)..HEAD")
+    mode.add_argument("--ceilings", action="store_true",
+                      help=f"rewrite [file_size.ceilings] in {config.PATH} from the files at HEAD: lower each "
+                           f"to size + {file_size.HEADROOM:,}, drop those no longer over the cap")
+    f.add_argument("--init", action="store_true",
+                   help="with --ceilings: also add a ceiling for every file over the cap without a limit")
 
     g = sub.add_parser("guard", help="refuse a change that loosens the gates without ratchet-loosen")
     g.add_argument("--base", required=True)
@@ -44,6 +49,10 @@ def parser() -> argparse.ArgumentParser:
 
 def run(args: argparse.Namespace) -> int:
     if args.command == "file-size":
+        if args.ceilings:
+            return ceilings.run(args.init)
+        if args.init:
+            raise GateError("--init works only with --ceilings")
         if args.staged:
             before = "HEAD" if gitio.has_head() else gitio.EMPTY_TREE
             return file_size.run(before, None, config.load(None))

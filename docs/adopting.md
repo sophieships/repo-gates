@@ -42,6 +42,25 @@ The thresholds and the cap are the same in every repo and have no keys here.
   the line; that tightens, so it needs no label.
 - Allowances, when the repo has them, go in `[file_size.allowances]`, one
   `"path" = bytes` per line.
+- Give every file already over the cap a ceiling, so a small change to one does not
+  force a split. Commit the rest of the step first, then run, from the repository root:
+
+  ```sh
+  uvx --from "git+https://github.com/sophieships/repo-gates@<sha>" repo-gates file-size --ceilings --init
+  ```
+
+  It writes `[file_size.ceilings]` with each such file's size plus 4,000 bytes. Every
+  added ceiling is a loosening the guard reports, so list them under the limits added
+  in step 7. A file may grow up to its ceiling; a ceiling never forces a file to
+  shrink.
+
+  CI fails a pull request that leaves a changed file's ceiling more than 8,000 bytes
+  above its size, and prints the value to set. Commit the shrink, then run
+  `repo-gates file-size --ceilings` without `--init`: it lowers each ceiling to its
+  file's size plus 4,000 bytes and drops the ones no longer needed. Lowering needs no
+  label. The guard also counts renaming a file onto a path that has a ceiling as
+  loosening, so do not leave a ceiling behind for a deleted file. An entry's trailing
+  `# ...` comment survives the rewrite; a comment line between entries does not.
 
 ## 2. Mark path classes in `.gitattributes`
 

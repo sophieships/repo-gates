@@ -335,10 +335,31 @@ without `ratchet-loosen`.
    count = "modules"
    target = 0
 
+   [metrics.metric."python.cycle_imports"]
+   tool = "grimp"
+   package = "vocal_analyzer"
+   count = "edges"
+   target = 0
+
    [metrics.metric."web.import_cycles"]
    tool = "madge"
    root = "web/app"
    ts_config = "tsconfig.json"
+   count = "cycles"
+   target = 0
+
+   [metrics.metric."web.modules_in_cycles"]
+   tool = "madge"
+   root = "web/app"
+   ts_config = "tsconfig.json"
+   count = "modules"
+   target = 0
+
+   [metrics.metric."web.cycle_imports"]
+   tool = "madge"
+   root = "web/app"
+   ts_config = "tsconfig.json"
+   count = "edges"
    target = 0
 
    [metrics.metric."python.clone_tokens"]
@@ -382,6 +403,14 @@ without `ratchet-loosen`.
    file = "knip.json"
    keys = ["ignore", "ignoreDependencies", "ignoreBinaries", "ignoreUnresolved"]
    ```
+
+   For grimp and madge, `count = "cycles"` counts the import cycles (each group of
+   modules that reach one another through imports is one), `"modules"` the modules in
+   them and `"edges"` the imports between two modules of one cycle. `edges` sits beside
+   `cycles` because an import that merges two cycles into one lowers `cycles`, and an
+   import added inside a cycle leaves `cycles` and `modules` as they were; both raise
+   `edges`. A madge metric without `count` counts `cycles`. The README has the full
+   definitions.
 
    A metric with no target to reach (clone tokens, mutation scores) leaves `target`
    out. Name a metric `<area>.<what>` so the baseline reads on its own.

@@ -887,6 +887,21 @@ class MetricsGuard(RepoCase):
         self.assertIn("metric definition changed: repo.over_cap_files", result.out)
         self.assertIn("metric repo.over_cap_files: 186 -> 200", result.out)
 
+    def test_writing_out_a_madge_metric_s_default_count_is_not_a_change(self):
+        madge = '[metrics.metric."web.import_cycles"]\ntool = "madge"\nroot = "web"\n'
+        self.adopted_metrics()
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}\n{madge}')
+        for count, changed in (("cycles", False), ("edges", True)):
+            with self.subTest(count=count):
+                self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}\n{madge}count = "{count}"\n')
+                self.commit()
+
+                result = self.guard()
+
+                self.assertEqual(result.code, 1 if changed else 0, result.out)
+                self.assertEqual("metric definition changed: web.import_cycles" in result.out, changed)
+
     def test_dropping_a_metric_or_the_metrics_table_is_refused(self):
         self.adopted_metrics()
         dropped = METRICS.split('[metrics.metric."backend.mutation_score"]')[0]

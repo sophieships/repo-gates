@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 from repo_gates import config, metrics
+from repo_gates.gitio import GateError
 from tests.helpers import RepoCase, git
 
 # Recorded tool output, trimmed to a few entries.
@@ -19,21 +20,47 @@ app/models/run.py:12: unused import 'Optional' (90% confidence)
 
 app/api/routes.py:88: unused variable 'request_id' (100% confidence)
 """
-MADGE_OUT = """[
-  ["features/runs/api.ts", "features/runs/store.ts"],
-  ["lib/charts/axis.ts", "lib/charts/scale.ts", "lib/charts/ticks.ts"]
-]
+# As madge 8.0.0 --json: each file and the files it imports.
+MADGE_OUT = """{
+  "features/runs/api.ts": ["features/runs/store.ts", "lib/charts/axis.ts"],
+  "features/runs/store.ts": ["features/runs/api.ts"],
+  "lib/charts/axis.ts": ["lib/charts/scale.ts"],
+  "lib/charts/scale.ts": ["lib/charts/ticks.ts"],
+  "lib/charts/ticks.ts": ["lib/charts/axis.ts", "lib/charts/ticks.ts"],
+  "main.ts": ["features/runs/api.ts"]
+}
 """
-KNIP_OUT = json.dumps({
-    "files": ["src/lib/old-export.ts", "src/features/unused/panel.tsx"],
-    "issues": [
-        {"file": "package.json", "owners": [], "dependencies": [{"name": "left-pad"}],
-         "devDependencies": [], "exports": [], "types": [], "duplicates": []},
-        {"file": "src/lib/format.ts", "owners": [], "dependencies": [],
-         "exports": [{"name": "formatOld", "line": 3}, {"name": "padLeft", "line": 9}],
-         "types": [{"name": "OldShape", "line": 20}], "enumMembers": {}, "duplicates": []},
-    ],
-})
+# As knip 6.41.0 --reporter json without a CODEOWNERS file: one row per file, with every
+# issue type knip reports, empty where the file has none. An unused file is a row whose
+# own files array names it.
+KNIP_TYPES = ("binaries", "catalog", "catalogReferences", "dependencies", "devDependencies", "duplicates",
+              "enumMembers", "exports", "files", "namespaceMembers", "optionalPeerDependencies", "types",
+              "unlisted", "unresolved")
+
+
+def knip_row(file: str, **issues: list) -> dict:
+    return {"file": file, **{t: [] for t in KNIP_TYPES}, **issues}
+
+
+KNIP_OUT = json.dumps({"issues": [
+    knip_row("src/old.ts", files=[{"name": "src/old.ts"}]),
+    knip_row("src/unused.ts", files=[{"name": "src/unused.ts"}]),
+    knip_row("package.json", dependencies=[{"name": "left-pad"}]),
+    knip_row("src/a.ts", exports=[{"name": "unusedExport", "line": 1, "col": 34, "pos": 33},
+                                  {"name": "padLeft", "line": 3, "col": 14, "pos": 102}],
+             types=[{"name": "OldShape", "line": 2, "col": 13, "pos": 63}]),
+]})
+# As knip 5.61.3 --reporter json --include classMembers: unused files in a top-level
+# files array, and enum and class members grouped under their enum or class.
+KNIP5_OUT = (
+    '{"files":["src/orphan.ts","src/stale.ts"],"issues":[{"file":"src/a.ts","dependencies":[],'
+    '"devDependencies":[],"optionalPeerDependencies":[],"unlisted":[],"binaries":[],"unresolved":[],'
+    '"exports":[{"name":"unusedExport","line":2,"col":14,"pos":33}],"types":[],'
+    '"enumMembers":{"Colour":[{"name":"Green","line":3,"col":27,"pos":77},'
+    '{"name":"Blue","line":3,"col":34,"pos":84}]},'
+    '"classMembers":{"Shape":[{"name":"perimeter","line":6,"col":3,"pos":137},'
+    '{"name":"scale","line":7,"col":3,"pos":165}]},"duplicates":[]}]}'
+)
 JSCPD_REPORT = json.dumps({"statistics": {
     "detectionDate": "2026-10-22T10:00:00.000Z",
     "formats": {"python": {"total": {"lines": 900, "tokens": 7000, "duplicatedTokens": 280}}},
@@ -52,20 +79,55 @@ class ToolOutput(unittest.TestCase):
     def test_vulture_counts_one_finding_per_line(self):
         self.assertEqual(metrics.vulture_findings(VULTURE_OUT), 3)
 
-    def test_madge_counts_each_import_chain(self):
-        self.assertEqual(metrics.madge_cycles(MADGE_OUT), 2)
+    def test_madge_json_is_read_as_an_import_graph(self):
+        # api <-> store is one cycle and axis -> scale -> ticks -> axis another: 5 modules,
+        # 2 + 3 imports inside them. api -> axis joins no cycle, main is in none and
+        # ticks importing itself is not an import between two modules.
+        graph = metrics.import_graph("madge", MADGE_OUT)
+
+        self.assertEqual(metrics.cycle_counts(graph), {"cycles": 2, "modules": 5, "edges": 5})
+
+    def test_output_that_is_not_an_import_graph_is_an_error(self):
+        # The list of chains madge --circular --json prints.
+        with self.assertRaisesRegex(GateError, "not an object of module -> imported modules"):
+            metrics.import_graph("madge", '[["a.ts", "b.ts"]]')
 
     def test_knip_counts_unused_files_and_every_entry_under_each_issue(self):
         # 2 files, 1 dependency, 2 exports, 1 type.
         self.assertEqual(metrics.knip_findings(KNIP_OUT), 6)
 
+    def test_knip_5_counts_its_unused_files_and_each_enum_and_class_member(self):
+        # 2 files, 1 export, 2 members of Colour, 2 members of Shape.
+        self.assertEqual(metrics.knip_findings(KNIP5_OUT), 7)
+
+    def test_knip_5_counts_a_second_member_under_one_enum(self):
+        report = json.loads(KNIP5_OUT)
+        report["issues"][0]["enumMembers"] = {"Colour": [{"name": "Green", "line": 3, "col": 27, "pos": 77}]}
+        one = metrics.knip_findings(json.dumps(report))
+        report["issues"][0]["enumMembers"]["Colour"].append({"name": "Blue", "line": 3, "col": 34, "pos": 84})
+
+        self.assertEqual((one, metrics.knip_findings(json.dumps(report))), (6, 7))
+
+    def test_knip_leaves_the_owners_of_each_row_out(self):
+        # As knip 6.41 with a CODEOWNERS file: each row names its owners.
+        report = json.loads(KNIP_OUT)
+        for row in report["issues"]:
+            row["owners"] = [{"name": "@reviewer"}, {"name": "@sophie"}]
+
+        self.assertEqual(metrics.knip_findings(json.dumps(report)), 6)
+
+    def test_knip_counts_an_issue_type_it_has_not_seen(self):
+        report = json.loads(KNIP_OUT)
+        report["issues"][0]["futureType"] = [{"name": "react"}]
+
+        self.assertEqual(metrics.knip_findings(json.dumps(report)), 7)
+
     def test_jscpd_gives_the_duplicated_tokens_and_their_share(self):
         self.assertEqual(metrics.jscpd_totals(JSCPD_REPORT), (280, 4))
 
-    def test_the_grimp_script_counts_cycles_and_the_modules_in_them(self):
-        # a <-> b and c -> d -> e -> c are cycles; f imports a and is in none.
+    def test_the_grimp_script_prints_the_import_graph_repo_gates_counts(self):
         fake = ("class G:\n"
-                "    edges = {'a': {'b'}, 'b': {'a'}, 'c': {'d'}, 'd': {'e'}, 'e': {'c'}, 'f': {'a'}}\n"
+                "    edges = {'a': {'b', 'c'}, 'b': {'a'}, 'c': set()}\n"
                 "    modules = set(edges)\n"
                 "    def find_modules_directly_imported_by(self, m): return self.edges[m]\n"
                 "def build_graph(package, include_external_packages, cache_dir): return G()\n")
@@ -75,7 +137,48 @@ class ToolOutput(unittest.TestCase):
             out = subprocess.run([sys.executable, "-c", metrics.GRIMP_SCRIPT, "app"], capture_output=True,
                                  text=True, check=True, env={**os.environ, "PYTHONPATH": tmp}).stdout
 
-        self.assertEqual(json.loads(out), {"cycles": 2, "modules": 5})
+        # a <-> b is one cycle of 2 modules and 2 imports; a -> c leaves it.
+        self.assertEqual(metrics.cycle_counts(metrics.import_graph("grimp", out)),
+                         {"cycles": 1, "modules": 2, "edges": 2})
+
+    def test_an_import_graph_with_an_import_that_is_not_a_string_is_an_error(self):
+        with self.assertRaisesRegex(GateError, "not an object of module -> imported modules"):
+            metrics.import_graph("grimp", '{"a": ["b", 1], "b": []}')
+
+
+# a <-> b and c -> d -> e -> c; b -> c links them one way, and f imports a from outside.
+TWO_CYCLES = {"a": ["b"], "b": ["a", "c"], "c": ["d"], "d": ["e"], "e": ["c"], "f": ["a"]}
+
+
+class CycleCounts(unittest.TestCase):
+    def counts(self, **extra: list[str]) -> dict[str, int]:
+        return metrics.cycle_counts({m: TWO_CYCLES.get(m, []) + extra.get(m, []) for m in {*TWO_CYCLES, *extra}})
+
+    def test_two_disjoint_cycles(self):
+        # {a, b} with a -> b, b -> a; {c, d, e} with c -> d, d -> e, e -> c.
+        self.assertEqual(self.counts(), {"cycles": 2, "modules": 5, "edges": 5})
+
+    def test_an_import_that_merges_two_cycles_lowers_cycles_and_raises_edges(self):
+        # e -> a closes a -> b -> c -> d -> e -> a: one component of 5 modules, whose
+        # imports are the 5 above plus b -> c and e -> a.
+        self.assertEqual(self.counts(e=["a"]), {"cycles": 1, "modules": 5, "edges": 7})
+
+    def test_an_import_inside_a_cycle_raises_only_edges(self):
+        self.assertEqual(self.counts(c=["e"]), {"cycles": 2, "modules": 5, "edges": 6})
+
+    def test_a_self_import_is_not_a_cycle(self):
+        # f imports itself outside any cycle, and c inside one.
+        self.assertEqual(self.counts(f=["f"], c=["c"]), {"cycles": 2, "modules": 5, "edges": 5})
+
+    def test_an_imported_module_the_graph_has_no_key_for_imports_nothing(self):
+        # x is imported but not listed: a module with no imports, so in no cycle.
+        self.assertEqual(metrics.cycle_counts({"a": ["b"], "b": ["a", "x"]}), {"cycles": 1, "modules": 2, "edges": 2})
+
+    def test_a_cycle_longer_than_the_recursion_limit_is_counted(self):
+        # m0 -> m1 -> ... -> m49999 -> m0.
+        graph = {f"m{i}": [f"m{(i + 1) % 50_000}"] for i in range(50_000)}
+
+        self.assertEqual(metrics.cycle_counts(graph), {"cycles": 1, "modules": 50_000, "edges": 50_000})
 
 
 class Semantics(unittest.TestCase):
@@ -351,8 +454,9 @@ class Commands(RepoCase):
         result = self.cli("metrics", "measure")
 
         self.assertEqual(result.code, 2)
-        self.assertIn(f"knip failed (2) in {os.path.realpath(self.repo)}", result.err)
-        self.assertIn("knip: config error", result.err)
+        # knip printed nothing on stdout, so there is no stdout section.
+        self.assertEqual(result.err, f"repo-gates: knip failed (2) in {os.path.realpath(self.repo)}:\n"
+                                     "stderr:\nknip: config error\n")
 
     def test_knip_output_that_is_not_utf8_or_not_json_is_an_error(self):
         for script, message in (
@@ -459,7 +563,10 @@ with open(os.path.join(opt("--output", "."), "jscpd-report.json"), "w") as f:
 
     def test_a_metric_with_an_unknown_tool_or_key_is_a_config_error(self):
         for table, message in (('tool = "pylint"\n', "tool must be one of grimp, vulture"),
-                               ('tool = "grimp"\npackage = "app"\ncount = "edges"\n', "count must be cycles or modules"),
+                               ('tool = "grimp"\npackage = "app"\ncount = "chains"\n',
+                                "count must be cycles, modules or edges"),
+                               ('tool = "madge"\nroot = "src"\ncount = "chains"\n',
+                                "count must be cycles, modules or edges"),
                                ('tool = "grimp"\npackage = "app"\n', "missing key count"),
                                ('tool = "grimp"\npackage = "app.core"\ncount = "cycles"\n',
                                 "package must be a top-level package name"),
@@ -582,18 +689,24 @@ module.exports = precinct;
 """
 # As dependency-tree 11.5.0, which madge loads at startup and which loads precinct.
 FAKE_DEPENDENCY_TREE = 'const precinct = require("precinct");\nmodule.exports = (file) => precinct.paperwork(file);\n'
-# As madge 8.0.0 through dependency-tree, which catches the throw: a file whose imports
-# cannot be read has none, so a cycle through it disappears.
+# As madge 8.0.0 --json through dependency-tree, which catches the throw: a file whose
+# imports cannot be read has none, so a cycle through it disappears. It reads the files in
+# root with one of the --extensions, and fails under --circular, whose chains repo-gates
+# does not read. Each run appends a line to madge.log beside it.
 FAKE_MADGE = r"""#!/usr/bin/env node
 const fs = require("fs"), path = require("path"), tree = require("dependency-tree");
-const root = process.argv[process.argv.length - 1], deps = {};
-for (const name of fs.readdirSync(root)) {
+const args = process.argv.slice(2);
+fs.appendFileSync(path.join(__dirname, "madge.log"), args.join(" ") + "\n");
+const extensions = args[args.indexOf("--extensions") + 1].split(",");
+const root = args[args.length - 1], deps = {};
+for (const name of fs.readdirSync(root).sort().filter((n) => extensions.includes(path.extname(n).slice(1)))) {
   try { deps[name.split(".")[0]] = tree(path.join(root, name)); } catch { deps[name.split(".")[0]] = []; }
 }
-const cycles = [];
-for (const a in deps) for (const b of deps[a]) if (a < b && (deps[b] || []).includes(a)) cycles.push([a, b]);
-console.log(JSON.stringify(cycles));
-process.exit(cycles.length ? 1 : 0);
+if (args.includes("--circular")) {
+  console.log("--circular prints chains, not the import graph");
+  process.exit(1);
+}
+console.log(JSON.stringify(deps));
 """
 
 
@@ -601,7 +714,7 @@ class MadgeParseFailures(RepoCase):
     def setUp(self):
         super().setUp()
         self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\nnode_bin = "tools"\n'
-                                       '[metrics.metric."cycles"]\ntool = "madge"\nroot = "src"\n')
+                                       '[metrics.metric."cycles"]\ntool = "madge"\nroot = "src"\ncount = "cycles"\n')
         self.write("tools/node_modules/precinct/index.js", FAKE_PRECINCT)
         self.write("tools/node_modules/dependency-tree/index.js", FAKE_DEPENDENCY_TREE)
         self.write("tools/madge", FAKE_MADGE)
@@ -622,10 +735,105 @@ class MadgeParseFailures(RepoCase):
         self.assertEqual(result.code, 0, result.err)
         self.assertEqual(json.loads(result.out)["metrics"]["cycles"], 1)
 
+    def test_each_count_comes_from_one_madge_run_over_the_import_graph(self):
+        # a <-> b and b <-> c: one component of 3 modules with 4 imports inside it; d
+        # imports a from outside.
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\nnode_bin = "tools"\n' + "".join(
+            f'[metrics.metric."{count}"]\ntool = "madge"\nroot = "src"\ncount = "{count}"\n'
+            for count in ("cycles", "modules", "edges")))
+        self.write("src/a.ts", "import { b } from './b';\n")
+        self.write("src/b.ts", "import { a } from './a';\nimport { c } from './c';\n")
+        self.write("src/c.ts", "import { b } from './b';\n")
+        self.write("src/d.ts", "import { a } from './a';\n")
+        self.commit()
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"], {"cycles": 1, "modules": 3, "edges": 4})
+        with open(os.path.join(self.repo, "tools/madge.log")) as f:
+            self.assertEqual(len(f.readlines()), 1)
+
+    def test_madge_metrics_that_differ_only_in_root_or_extensions_each_measure_their_own_graph(self):
+        # src: a <-> b, 2 imports in the cycle; lib: a <-> b <-> c, 4 imports in the cycle;
+        # c.js <-> d.js is a second cycle in src that only "ts,js" reads.
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\nnode_bin = "tools"\n' + "".join(
+            f'[metrics.metric."{name}"]\ntool = "madge"\nroot = "{root}"\nextensions = "{ext}"\ncount = "{count}"\n'
+            for name, root, ext, count in (("src.edges", "src", "ts", "edges"), ("lib.edges", "lib", "ts", "edges"),
+                                           ("ts.cycles", "src", "ts", "cycles"),
+                                           ("ts_js.cycles", "src", "ts,js", "cycles"))))
+        for root in ("src", "lib"):
+            self.write(f"{root}/a.ts", "import { b } from './b';\n")
+        self.write("src/b.ts", "import { a } from './a';\n")
+        self.write("lib/b.ts", "import { a } from './a';\nimport { c } from './c';\n")
+        self.write("lib/c.ts", "import { b } from './b';\n")
+        self.write("src/c.js", "import { d } from './d';\n")
+        self.write("src/d.js", "import { c } from './c';\n")
+        self.commit()
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"],
+                         {"src.edges": 2, "lib.edges": 4, "ts.cycles": 1, "ts_js.cycles": 2})
+
+    def test_a_madge_crash_fails_the_run_with_its_message(self):
+        # As madge 8.0.0 without --circular: exit 1 means it crashed, and it prints the
+        # stack to stdout.
+        self.write("tools/madge", "#!/usr/bin/env node\n"
+                                  'require("dependency-tree");\n'
+                                  "console.log(\"\\n✖ Error: ENOENT: no such file or directory, stat 'src'\\n\");\n"
+                                  "process.exit(1);\n")
+        self.commit()
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("madge failed (1)", result.err)
+        self.assertIn("stderr:\n\nrepo-gates: precinct hooked\n"
+                      "stdout:\n\n✖ Error: ENOENT: no such file or directory, stat 'src'\n", result.err)
+
+    def test_a_madge_metric_without_count_counts_the_cycles(self):
+        # a <-> b and b <-> c are two chains and one component.
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\nnode_bin = "tools"\n'
+                                       '[metrics.metric."cycles"]\ntool = "madge"\nroot = "src"\n')
+        self.write("src/a.ts", "import { b } from './b';\n")
+        self.write("src/b.ts", "import { a } from './a';\nimport { c } from './c';\n")
+        self.write("src/c.ts", "import { b } from './b';\n")
+        self.commit()
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"], {"cycles": 1})
+
+    def test_a_graph_madge_prints_before_it_exits_is_read_whole(self):
+        # As madge 8.0.0: console.log, then process.exit at once. On macOS a write to a
+        # pipe is asynchronous, so the pipe kept the first 64 KB of 160 KB.
+        self.write("tools/madge", "#!/usr/bin/env node\n"
+                                  'require("dependency-tree");\n'
+                                  'const deps = {"a.ts": ["b.ts"], "b.ts": ["a.ts"]};\n'
+                                  'for (let i = 0; i < 2000; i++) deps[`leaf/${"x".repeat(70)}${i}.ts`] = ["a.ts"];\n'
+                                  "console.log(JSON.stringify(deps));\n"
+                                  "process.exit(0);\n")
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\nnode_bin = "tools"\n' + "".join(
+            f'[metrics.metric."{count}"]\ntool = "madge"\nroot = "src"\ncount = "{count}"\n'
+            for count in ("cycles", "modules", "edges")))
+        self.write("src/a.ts", "")
+        self.commit()
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"], {"cycles": 1, "modules": 2, "edges": 2})
+
     def test_a_cycle_through_a_file_madge_cannot_parse_fails_the_run(self):
         for ext, message in (("ts", "src/b.ts: Expression expected."),
                              ("js", "could not parse content: Expression expected.")):
             with self.subTest(ext=ext):
+                self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\nnode_bin = "tools"\n'
+                                               f'[metrics.metric."cycles"]\ntool = "madge"\nroot = "src"\n'
+                                               f'extensions = "{ext}"\n')
                 self.write(f"src/a.{ext}", "import { b } from './b';\nexport const a = () => b;\n")
                 self.write(f"src/b.{ext}", "import { a } from './a';\nexport const b = (;\n")
                 self.commit()

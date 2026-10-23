@@ -232,9 +232,9 @@ open the draft pull request on the first push so that lookup has something to fi
 - Mentions in AGENTS.md, Makefile help text and `.gitattributes` comments that name the
   old scripts; point them at `repo-gates` instead.
 
-fermplot only: its metrics ratchet stays. `scripts/metrics_ratchet.py` counts
-`repo.over_cap_files` with its own skip list; add `size-cap` to it, so the metric counts
-the files the cap checks.
+fermplot only: its `scripts/metrics_ratchet.py` and `scripts/ratchet_guard.py` stay
+until it adopts `repo-gates metrics` in a pull request of its own (see
+[the metrics ratchet](#the-metrics-ratchet) below).
 
 ## 7. Labels and the adoption pull request
 
@@ -303,3 +303,146 @@ check exists, and before merging it.
 - `make gates` and a commit through the hook both run locally.
 - `git grep -n -e scripts/pr_size -e scripts/check_file_size` finds nothing.
 - `gh api repos/sophieships/<repo>/rulesets` lists the ruleset.
+
+## The metrics ratchet
+
+A repo that tracks architecture metrics (import cycles, dead code, duplication, files
+over the cap, mutation scores) adds them in a pull request of its own after the size
+gates are adopted. The baseline only moves toward each metric's target: `check` fails a
+regression, `tighten` records progress, and the guard refuses a loosened baseline
+without `ratchet-loosen`.
+
+1. Add the analysis tools to the repo's own dependencies; repo-gates runs them and
+   installs none. Python tools (grimp, vulture) go in a uv dependency group of the
+   project whose directory is the metric's `cwd`; Node tools (jscpd, madge, knip) in
+   the dev dependencies of the package whose `node_modules/.bin` is `node_bin`.
+2. Declare the metrics in `.repo-gates.toml`; the README lists each tool's keys. For
+   vocal-analyzer:
+
+   ```toml
+   [metrics]
+   baseline = "scripts/metrics-baseline.json"
+
+   [metrics.metric."python.import_cycles"]
+   tool = "grimp"
+   package = "vocal_analyzer"
+   count = "cycles"
+   target = 0
+
+   [metrics.metric."python.modules_in_cycles"]
+   tool = "grimp"
+   package = "vocal_analyzer"
+   count = "modules"
+   target = 0
+
+   [metrics.metric."web.import_cycles"]
+   tool = "madge"
+   root = "web/app"
+   ts_config = "tsconfig.json"
+   target = 0
+
+   [metrics.metric."python.clone_tokens"]
+   tool = "jscpd"
+   format = "python"
+   paths = ["src/vocal_analyzer", "tests"]
+   ignore = "**/__pycache__/**"
+   percent = "python.clone_percent"
+
+   [metrics.metric."web.clone_tokens"]
+   tool = "jscpd"
+   format = "typescript"
+   paths = ["web/app"]
+   ignore = "**/node_modules/**"
+   percent = "web.clone_percent"
+
+   [metrics.metric."python.vulture_findings"]
+   tool = "vulture"
+   paths = ["src/vocal_analyzer"]
+   whitelist = "vulture_whitelist.py"
+   target = 0
+
+   [metrics.metric."web.knip_findings"]
+   tool = "knip"
+   target = 0
+
+   [metrics.metric."repo.over_cap_files"]
+   tool = "over_cap"
+   target = 0
+
+   [metrics.metric."python.mutation_score"]
+   tool = "recorded"
+   direction = "higher"
+
+   [metrics.ignore_list.vulture_whitelist]
+   kind = "lines"
+   file = "vulture_whitelist.py"
+
+   [metrics.ignore_list.knip_ignores]
+   kind = "json"
+   file = "knip.json"
+   keys = ["ignore", "ignoreDependencies", "ignoreBinaries", "ignoreUnresolved"]
+   ```
+
+   A metric with no target to reach (clone tokens, mutation scores) leaves `target`
+   out. Name a metric `<area>.<what>` so the baseline reads on its own.
+3. Write the first baseline and commit it:
+
+   ```sh
+   SHA=<sha>
+   RG="uvx --from git+https://github.com/sophieships/repo-gates@$SHA repo-gates"
+   $RG metrics measure --out scripts/metrics-baseline.json
+   $RG metrics record python.mutation_score=0.71   # once measured
+   ```
+
+   Add a `"recorded_scope"` object to the baseline by hand naming, for each recorded
+   metric, the tool, version, commit and scope it was measured with. repo-gates keeps
+   keys it does not read.
+4. Add a CI job that installs the tools and runs `check`, and list it in the aggregate
+   check's `needs:`:
+
+   ```yaml
+     metrics:
+       name: Metrics ratchet
+       runs-on: <the runs-on expression the repo's other jobs use>
+       timeout-minutes: 10
+       permissions:
+         contents: read
+       steps:
+         - uses: actions/checkout@v6
+           with:
+             fetch-depth: 0   # split-group coupling reads the last 400 commits
+         - <the repo's toolchain and install steps for the analysis tools>
+         - name: Fail if an architecture metric regressed
+           run: make metrics-check
+   ```
+
+   with a Makefile target that runs the pinned version (`REPO_GATES` from step 5 above):
+
+   ```make
+   .PHONY: metrics-check
+   metrics-check: ## Fail when an architecture metric regressed
+   	$(REPO_GATES) metrics check
+   ```
+
+   The guard already runs in the repo-gates step from the pinned SHA, so a pull request
+   cannot change the rules its baseline is checked by.
+5. After a change improves a metric, run `$RG metrics tighten` and commit the baseline
+   in that pull request.
+
+The pull request that adds `[metrics]` needs `ratchet-loosen`, as a first `version` does
+in [section 7](#7-labels-and-the-adoption-pull-request): the base branch has no
+`[metrics]` to judge the first baseline by, so Sophie reviews its values and ignore
+lists once per repo. Say so in the pull request body and list the baseline values.
+After that, adding a metric that the baseline does not hold, or an ignore list, needs
+no label. Changing or removing a metric's definition, moving a value away from its
+target, or any edit to an ignore list's file, deleting stale entries included, needs
+`ratchet-loosen`.
+
+fermplot moves to it in one pull request. It puts its metric set (backend
+`cwd = "backend"` and `package = "app"`, `node_bin = "frontend/node_modules/.bin"`, its
+four ignore lists as `lines`, `json` and `pattern` kinds) in `.repo-gates.toml` with
+`baseline = "scripts/metrics-baseline.json"`, the file it already has. It points its
+"Metrics ratchet" job at `make metrics-check` (step 4) and deletes
+`scripts/metrics_ratchet.py`, `scripts/ratchet_guard.py` and the "Metrics baseline
+guard" step. The pull request needs `ratchet-loosen` for adding `[metrics]`, so Sophie
+reviews the baseline and the deletions together.

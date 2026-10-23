@@ -1,7 +1,7 @@
 # repo-gates
 
-Size gates shared by sophieships repos: one implementation of the PR-size gate, the
-file-size cap and a guard over their config. Each repo calls it from CI through the
+Gates shared by sophieships repos: one implementation of the PR-size gate, the
+file-size cap, the architecture-metrics ratchet and a guard over their config. Each repo calls it from CI through the
 composite action in this repository and from its local hooks through `uvx`. The design
 is in `/Users/sophie/agents/fleet/2026-10-21-pr-size-limit/plan.md`; how a repo adopts
 it is in [docs/adopting.md](docs/adopting.md).
@@ -137,8 +137,10 @@ comments included, and a second run changes nothing. An entry's trailing `# ...`
 comment stays with it while its path keeps a ceiling, and comment lines between two
 entries are dropped. A ceiling table written inline or as dotted keys is an error: write
 it as its own `[file_size.ceilings]` table. The new file replaces the old one in a
-single rename, so a failed run leaves the config as it was. Run it after a pull request
-shrinks an over-cap file, and commit the result; lowering a ceiling needs no label.
+single rename, so a failed run leaves the config as it was. Like the `metrics` commands,
+it refuses a `.repo-gates.toml` that is a symlink or lies behind one (exit 2). Run it
+after a pull request shrinks an over-cap file, and commit the result; lowering a ceiling
+needs no label.
 
 ## `repo-gates guard`: the gates cannot be loosened quietly
 
@@ -189,6 +191,97 @@ catches the honest edits; review catches the rest.
 
 Only Sophie applies `size-ok` and `ratchet-loosen`.
 
+## `repo-gates metrics`: architecture metrics never regress
+
+```
+repo-gates metrics measure [--out FILE]   # print or write the current metrics as JSON
+repo-gates metrics check                  # fail when a metric is worse than the baseline
+repo-gates metrics tighten                # move the baseline to every metric that improved
+repo-gates metrics record KEY=VALUE ...   # store a metric measured outside CI
+```
+
+A repo declares its metrics under `[metrics]` in `.repo-gates.toml` and commits a
+baseline JSON file. `check` fails when a metric moved away from its target compared with
+the baseline, when a metric in the baseline was not measured, when an ignore list has
+more entries, or when a split group's co-change share rose. `tighten` rewrites the
+baseline with every value that improved and leaves the rest. `record` stores a recorded
+metric (a mutation score) and refuses a value worse than the baseline. The commands run
+from the repository root and read the working tree's config.
+
+Each metric names a tool. repo-gates runs it from the repository's environment and
+installs none of them: Python tools with `uv run --quiet --no-sync python -P -W ignore` in the metric's
+`cwd` (`-P` keeps a module in the repository from replacing the tool; grimp gets a
+top-level package name, which it locates without importing, and no cache), Node tools from `node_bin` (default `node_modules/.bin`).
+`cwd`, `node_bin`, `baseline` and each ignore list's `file` are relative to the
+repository root, with no empty, `.` or `..` part and no trailing slash; any other form
+is a config error.
+
+| `tool` | Counts | Keys (required, then optional) |
+|---|---|---|
+| `grimp` | import cycles (`count = "cycles"`) or modules in them (`"modules"`) in a Python package | `package`, `count`; `cwd` |
+| `vulture` | findings | `paths`; `cwd`, `min_confidence` (60), `whitelist` |
+| `jscpd` | duplicated tokens (strict mode, 50 tokens, 5 lines; files up to 100,000,000 lines or 10 GB) | `paths`, `format`; `cwd`, `ignore`, `percent` (a detail key for the percentage) |
+| `madge` | circular import chains | `root`; `cwd`, `extensions` (`ts,tsx`), `ts_config` |
+| `knip` | unused files plus every issue entry | `cwd` |
+| `over_cap` | tracked files over the file-size cap that the cap does not skip | none |
+| `recorded` | a value stored with `record`, never measured | none |
+
+A vulture run that writes to stderr is an error (exit 2): vulture reports a file it
+cannot parse there, such as one with a misplaced `# type:` comment, and leaves its
+findings out of the count. Python's own warnings, such as the `SyntaxWarning` for an
+invalid escape in a file vulture still reads, are ignored, whatever `PYTHONWARNINGS` says.
+A madge run that could not parse a file is an error too: madge drops that file's imports
+from its graph, which can hide a cycle. repo-gates runs madge with
+`NODE_DEBUG=precinct`, which reports a `.js` file precinct cannot parse, and a
+`--require` preload placed first in `NODE_OPTIONS` that names a `.ts` or `.tsx` file whose
+parser threw. The preload says when it has wrapped precinct; a run where it did not (one
+that loads precinct through an ESM import or by path) is an error.
+
+Every metric also takes `direction` (`lower`, the default, or `higher`) and `target`.
+An ignore list is counted by `kind`: `lines` (non-blank lines not starting with `#`),
+`json` (the entries under `keys`) or `pattern` (matches of a multiline regex), always
+from `file`. A missing file counts 0 when the baseline has no entries for it, and is an
+error otherwise. Split groups live in the baseline's
+`split_groups` (`name: [paths]`); each one's coupling is the share of the last 400
+non-merge commits touching the group that touch more than one of its files.
+
+`measure` and `check` run the pull request's own tree with its own tool environment, so
+a pull request that edits its workflow, dependencies or tool config can change its own
+result; review catches that. The guard runs from the pinned repo-gates SHA against the
+base branch's config and baseline, so baseline and threshold edits cannot pass it
+unlabelled.
+
+The guard refuses, without `ratchet-loosen`, a baseline value moved away from its
+target (judged by the merge base's direction) or dropped, a split group changed or
+dropped, an ignore list grown, any edit to an ignore list's file (deletions included)
+or its removal, and a change to or removal of a metric, an ignore list, `baseline`,
+`node_bin` or the `[metrics]` table. Defining a metric that the merge base's baseline
+already holds also needs the label, because the definition sets the direction `check`
+uses. A pull request that adds `[metrics]` needs the label, so Sophie reviews each
+repo's first baseline. Deleting lines from a Python whitelist can turn the text that
+remains into live names, and a `json` or `pattern` file holds rules beside its counted
+entries, such as a scoping key or a forbidden module, so the guard treats every edit to
+an ignore list's file as loosening. `.repo-gates.toml`, the baseline and each ignore
+list must be regular files: the guard reads the blob git stores, which for a symlink is
+its target's name, so it refuses a config, baseline or ignore-list path that is not a
+regular file at head, or that lies behind a symlinked directory or a submodule, without
+the label, and the `metrics` commands refuse to read one through a symlink or one that
+is not a regular file (exit 2).
+The guard likewise refuses a metric's `cwd` or `node_bin` that is not a plain directory
+at head or lies behind a symlink or a submodule; one absent from the tree, such as an
+installed `node_modules/.bin`, passes. A path added or changed since the merge base
+under `node_bin`, or named `node_modules` or `.venv` (a symlink or submodule included)
+or inside such a directory anywhere in the tree, is loosening too, because it would run
+in place of an installed tool or the Python the tools run in. The guard reports one line
+per such directory with its path count; paths the merge base already tracks, such as a
+test fixture, pass. A pull request that adds `[metrics]` is judged by every such path at
+head, because once it merges the merge base tracks them all.
+Adding a metric that the baseline does not hold, or an ignore list, passes.
+The guard does not judge the tools' own config files (`.knip.json`, `[tool.vulture]`,
+`.madgerc`, `package.json#jscpd`), inline suppressions, `package.json` lifecycle scripts
+or dependency sources (`file:` dependencies, `[tool.uv.sources]` paths, build hooks): a
+change to any of them shows in the pull request's diff, so review judges it.
+
 ## Config: `.repo-gates.toml`
 
 ```toml
@@ -202,6 +295,22 @@ notice_only = false   # true: report a block without failing, for a repo's first
 
 [file_size.ceilings]  # written by `repo-gates file-size --ceilings`
 "backend/app/services/ingest.py" = 52691
+
+[metrics]                 # optional: the metrics ratchet, see above
+baseline = "scripts/metrics-baseline.json"
+node_bin = "node_modules/.bin"
+
+[metrics.metric."backend.import_cycles"]
+tool = "grimp"
+package = "app"
+count = "cycles"
+cwd = "backend"
+target = 0
+
+[metrics.ignore_list.knip_ignores]
+kind = "json"
+file = "knip.json"
+keys = ["ignore", "ignoreDependencies"]
 ```
 
 A missing file or key takes the default shown. An unknown key is an error. The
@@ -211,7 +320,7 @@ are set in this repository, and a change to one reaches each repo when it moves 
 
 ## CI: the composite action
 
-`action.yml` runs all three commands in one step (guard, then file-size, then size),
+`action.yml` runs guard, file-size and size in one step (guard, then file-size, then size),
 prints each result, and fails if any failed. It runs `python3 -P -m repo_gates` from the
 action's own checkout (`-P` keeps a `repo_gates` package in the pull request off the
 import path) and does nothing on events other than pull requests. It measures the merge
@@ -229,3 +338,5 @@ out with `fetch-depth: 0` and grants `contents: read`, `pull-requests: read` and
 ```
 make test    # unittest, building throwaway git repositories
 ```
+
+`make test` needs `node` on PATH: without it the madge stand-ins exit 127 and their tests fail.

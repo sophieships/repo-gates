@@ -74,6 +74,13 @@ def read_file(rev: str | None, path: str) -> bytes | None:
     return proc.stdout if proc.returncode == 0 else None
 
 
+def mode(rev: str, path: str) -> str | None:
+    """Return path's mode in the tree at rev: 100644 or 100755 for a file, 120000 for a
+    symlink, 160000 for a submodule, 040000 for a directory; None if absent."""
+    out = git("--literal-pathspecs", "ls-tree", "--full-tree", "-z", rev, "--", path)
+    return out.split(b" ", 1)[0].decode() if out else None
+
+
 def blob_size(rev: str | None, path: str) -> int | None:
     spec = f":{path}" if rev is None else f"{rev}:{path}"
     proc = subprocess.run(["git", "cat-file", "-s", spec], capture_output=True, text=True)

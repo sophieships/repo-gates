@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import tomllib
+from pathlib import Path
 
 from . import config, file_size, gitio, guard
 from .gitio import GateError
@@ -112,7 +113,7 @@ def _check(source: str, result: str, ceilings: dict[str, int]) -> None:
                         "as its own table, one \"path\" = bytes per line, and run this again")
 
 
-def _replace(path: str, data: bytes) -> None:
+def _replace(path: Path, data: bytes) -> None:
     """Write data to a new file beside path and rename it over path, so a failure leaves
     path as it was."""
     tmp = f"{path}.{os.getpid()}.tmp"
@@ -129,7 +130,7 @@ def _replace(path: str, data: bytes) -> None:
 
 
 def run(init: bool) -> int:
-    path = os.path.join(gitio.text("rev-parse", "--show-toplevel").strip(), config.PATH)
+    path = config.worktree_path()
     try:
         with open(path, encoding="utf-8", newline="") as f:
             source = f.read()

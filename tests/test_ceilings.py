@@ -170,6 +170,22 @@ class Ceilings(RepoCase):
         self.assertIn("cannot find where [file_size.ceilings] starts and ends", result.err)
         self.assertEqual(self.config_text(), source)
 
+    def test_a_symlinked_config_is_an_error_and_is_left_a_symlink(self):
+        # The guard reads the blob git stores at .repo-gates.toml, the link's target name.
+        self.write_bytes("app/a.py", 30_000)
+        source = f'version = "{PIN}"\n[file_size.ceilings]\n"app/a.py" = 40000\n'
+        self.write("real.toml", source)
+        os.symlink("real.toml", os.path.join(self.repo, ".repo-gates.toml"))
+        self.commit()
+
+        result = self.tighten()
+
+        self.assertEqual(result.code, 2)
+        self.assertIn(".repo-gates.toml: .repo-gates.toml is a symlink", result.err)
+        self.assertTrue(os.path.islink(os.path.join(self.repo, ".repo-gates.toml")))
+        with open(os.path.join(self.repo, "real.toml"), newline="") as f:
+            self.assertEqual(f.read(), source)
+
 
 if __name__ == "__main__":
     unittest.main()

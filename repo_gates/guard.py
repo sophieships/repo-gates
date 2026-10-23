@@ -19,7 +19,15 @@ Compares head with merge-base(base, head). Loosening is any of:
 - fewer repo-gates steps in .github/workflows than before, or any other edit inside a
   repo-gates step (an added `if:` or `continue-on-error:`, for example). A step runs
   from its `- ` line to the next line at the same indentation or less; blank and
-  comment-only lines never end it.
+  comment-only lines never end it;
+- a metrics baseline value moved away from its target or dropped, a split group changed
+  or dropped, an ignore list grown, any edit to an ignore list's file, a metric or
+  ignore list changed or removed, the [metrics] table added, changed or removed, or a
+  config, baseline or ignore-list file that is not a regular file at head, or a metric
+  cwd or node_bin that is not a plain directory there, or a path added or changed since
+  the merge base that is under node_bin or is, or is inside, a node_modules or .venv
+  directory; a change that adds [metrics] is judged by every such path at head
+  (metrics.loosenings).
 
 A pin that is not a full commit SHA, or that differs from `version`, fails whatever the
 labels say.
@@ -30,7 +38,7 @@ from __future__ import annotations
 import re
 
 from . import config as config_module
-from . import classes, file_size, github, gitio
+from . import classes, file_size, github, gitio, metrics
 from .config import Config
 
 LABEL = "ratchet-loosen"
@@ -231,7 +239,7 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str,
     elif old_steps and sorted((p, b) for p, _, b in new_steps) != sorted((p, b) for p, _, b in old_steps):
         changed = sorted({p for p, _, b in new_steps} | {p for p, _, b in old_steps})
         found.append(f"{ACTION} step changed in {', '.join(changed)}")
-    return found
+    return found + metrics.loosenings(old, new, merge_base, head)
 
 
 def run(base: str, head: str, pr_number: int | None) -> int:

@@ -1,5 +1,7 @@
 """repo-gates guard on throwaway repositories."""
 
+import json
+import os
 import unittest
 
 from tests.helpers import FakeGitHub, RepoCase, code_lines, git
@@ -410,6 +412,499 @@ class Guard(RepoCase):
         self.commit()
 
         self.assertEqual(self.guard().code, 0)
+
+
+METRICS = """
+[metrics]
+baseline = "scripts/metrics-baseline.json"
+
+[metrics.metric."repo.over_cap_files"]
+tool = "over_cap"
+target = 0
+
+[metrics.metric."backend.mutation_score"]
+tool = "recorded"
+direction = "higher"
+
+[metrics.ignore_list.knip_ignores]
+kind = "json"
+file = "knip.json"
+keys = ["ignore"]
+
+[metrics.ignore_list.vulture_whitelist]
+kind = "lines"
+file = "vulture_whitelist.py"
+
+[metrics.ignore_list.layer_exceptions]
+kind = "pattern"
+file = ".importlinter"
+pattern = '^\\s+\\S+ -> \\S+'
+"""
+
+
+def baseline(over_cap: int = 186, mutation: float = 0.72, knip: int = 2, **extra) -> str:
+    return json.dumps({"metrics": {"repo.over_cap_files": over_cap, "backend.mutation_score": mutation},
+                       "ignore_lists": {"knip_ignores": knip}, **extra}, indent=1) + "\n"
+
+
+class MetricsGuard(RepoCase):
+    guard = Guard.guard
+
+    def adopted_metrics(self, **values) -> None:
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}')
+            self.write(".github/workflows/ci.yml", workflow(PIN_A))
+            self.write("scripts/metrics-baseline.json", baseline(**values))
+
+    def test_a_loosened_baseline_needs_ratchet_loosen(self):
+        self.adopted_metrics(split_groups={"store": ["a.py", "b.py"]})
+        self.write("scripts/metrics-baseline.json", baseline(over_cap=187, mutation=0.70, knip=3))
+        self.commit()
+
+        refused = self.guard()
+        self.assertEqual(refused.code, 1)
+        for line in ("metric repo.over_cap_files: 186 -> 187", "metric backend.mutation_score: 0.72 -> 0.7",
+                     "ignore_lists knip_ignores: 2 -> 3", "split_groups store: changed or dropped"):
+            self.assertIn(line, refused.out)
+
+        allowed = self.guard(["ratchet-loosen"])
+        self.assertEqual(allowed.code, 0)
+        self.assertIn("allowed by the `ratchet-loosen` label", allowed.out)
+
+    def test_a_tightened_baseline_or_a_new_metric_passes(self):
+        self.adopted_metrics()
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}\n'
+                                       '[metrics.metric."frontend.knip_findings"]\ntool = "knip"\n')
+        self.write("scripts/metrics-baseline.json", baseline(over_cap=180, mutation=0.75, knip=1))
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
+    def ignore_files(self, knip: str, whitelist: str) -> None:
+        self.adopted_metrics()
+        with self.on_main():
+            self.write("knip.json", '{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n')
+            self.write("vulture_whitelist.py", "_.legacy_hook\n_.old_export\n")
+        self.write("knip.json", knip)
+        self.write("vulture_whitelist.py", whitelist)
+        self.commit()
+
+    def test_deleting_an_entry_from_a_line_per_entry_list_needs_ratchet_loosen(self):
+        self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n', "_.old_export\n")
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py changed; any edit to an ignore "
+                      "list's file needs the label", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_deleting_the_braces_of_an_f_string_in_a_whitelist_needs_ratchet_loosen(self):
+        # Before, _.new_hook is text inside the f-string; after, it is an attribute load
+        # vulture counts as a use. Every edit only deletes lines.
+        self.adopted_metrics()
+        with self.on_main():
+            self.write("vulture_whitelist.py", 'f"""\n{\n0\n}\n+ _.new_hook\n{\n0\n}\n"""\n')
+        self.write("vulture_whitelist.py", 'f"""\n{\n0\n+ _.new_hook\n}\n"""\n')
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py changed; any edit to an ignore "
+                      "list's file needs the label", refused.out)
+
+    def test_adding_one_ignore_line_needs_ratchet_loosen(self):
+        self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n', "_.legacy_hook\n_.old_export\n_.new_hook\n")
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py changed; any edit to an ignore "
+                      "list's file needs the label", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_joining_two_entries_onto_one_line_needs_ratchet_loosen(self):
+        # The lines count falls from 2 to 1 while both names stay whitelisted.
+        self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n', "_.legacy_hook; _.old_export\n")
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py changed; any edit to an ignore "
+                      "list's file needs the label", result.out)
+
+    def test_deleting_lines_from_a_json_ignore_list_needs_ratchet_loosen(self):
+        # Deleting a line of a structured file can widen what it ignores (a scoping key, say).
+        self.ignore_files('{"ignore": [\n  "b.ts"\n]}\n', "_.legacy_hook\n_.old_export\n")
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list knip_ignores: knip.json changed; any edit to an ignore list's file "
+                      "needs the label", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_deleting_a_rule_line_from_a_pattern_ignore_list_needs_ratchet_loosen(self):
+        # The count of exception lines stays 1, but app.web is no longer a forbidden module.
+        self.adopted_metrics()
+        rules = ("[importlinter:contract:web]\nforbidden_modules =\n    app.db\n    app.web\n"
+                 "ignore_imports =\n    app.cli -> app.db\n")
+        with self.on_main():
+            self.write(".importlinter", rules)
+        self.write(".importlinter", rules.replace("    app.web\n", ""))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list layer_exceptions: .importlinter changed; any edit to an ignore list's "
+                      "file needs the label", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_defining_a_baselined_metric_needs_ratchet_loosen(self):
+        # Without a base definition the key is judged lower-is-better; a new definition
+        # saying higher would let check() pass a rise in findings.
+        self.adopted_metrics()
+        with self.on_main():
+            self.write("scripts/metrics-baseline.json", json.dumps(
+                {"metrics": {"repo.over_cap_files": 186, "backend.mutation_score": 0.72,
+                             "backend.vulture_findings": 730}, "ignore_lists": {"knip_ignores": 2}}))
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}\n'
+                                       '[metrics.metric."backend.vulture_findings"]\ntool = "recorded"\n'
+                                       'direction = "higher"\n')
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("metric definition added for a baselined key: backend.vulture_findings", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_symlinked_baseline_needs_ratchet_loosen(self):
+        # git stores a symlink's target name as its blob, so this name reads as a baseline
+        # tightened to 0, while check follows the link to whatever file it names.
+        self.adopted_metrics()
+        self.remove("scripts/metrics-baseline.json")
+        os.symlink('{"metrics":{"repo.over_cap_files":0,"backend.mutation_score":1},'
+                   '"ignore_lists":{"knip_ignores":0}}', os.path.join(self.repo, "scripts/metrics-baseline.json"))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("scripts/metrics-baseline.json is not a regular file at head: "
+                      "scripts/metrics-baseline.json has mode 120000", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_baseline_behind_a_symlinked_directory_needs_ratchet_loosen(self):
+        # git has no blob at scripts/metrics-baseline.json, at the merge base or at head,
+        # while check follows scripts to elsewhere/metrics-baseline.json.
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}')
+            self.write(".github/workflows/ci.yml", workflow(PIN_A))
+            self.write("elsewhere/metrics-baseline.json", baseline())
+            os.symlink("elsewhere", os.path.join(self.repo, "scripts"))
+        self.write("elsewhere/metrics-baseline.json", baseline(over_cap=999))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("scripts/metrics-baseline.json is not a regular file at head: scripts has mode 120000",
+                      refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_baseline_inside_a_submodule_needs_ratchet_loosen(self):
+        # git stores only a commit id for a submodule, so no blob at the baseline path is
+        # judged while check reads whatever checkout the submodule has.
+        self.adopted_metrics()
+        git(self.repo, "rm", "-r", "-q", "--cached", "scripts")
+        git(self.repo, "update-index", "--add", "--cacheinfo",
+            f"160000,{git(self.repo, 'rev-parse', 'HEAD').strip()},scripts")
+        git(self.repo, "commit", "-q", "-m", "submodule")
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("scripts/metrics-baseline.json is not a regular file at head: scripts has mode 160000",
+                      refused.out)
+
+    def test_a_directory_at_the_baseline_path_needs_ratchet_loosen(self):
+        self.adopted_metrics()
+        self.remove("scripts/metrics-baseline.json")
+        self.write("scripts/metrics-baseline.json/inner.json", baseline())
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("scripts/metrics-baseline.json is not a regular file at head: "
+                      "scripts/metrics-baseline.json has mode 040000", refused.out)
+
+    def test_an_ignore_list_kept_behind_a_symlink_needs_ratchet_loosen(self):
+        # The link is unchanged; the pull request edits the file it points to.
+        self.adopted_metrics()
+        with self.on_main():
+            self.write("lists/whitelist.py", "_.legacy_hook\n")
+            os.symlink("lists/whitelist.py", os.path.join(self.repo, "vulture_whitelist.py"))
+        self.write("lists/whitelist.py", "_.legacy_hook\n_.new_hook\n")
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("vulture_whitelist.py is not a regular file at head: vulture_whitelist.py has mode 120000", refused.out)
+
+    def test_a_symlinked_config_needs_ratchet_loosen(self):
+        # The link's blob is its target's name, which reads to the guard as a config without
+        # [metrics]; the metrics commands would follow it to the file that adds [metrics].
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+            self.write(".github/workflows/ci.yml", workflow(PIN_A))
+        target = f'version = "{PIN_A}"'
+        self.write(target, f'version = "{PIN_A}"\n{METRICS}')
+        self.write("scripts/metrics-baseline.json", baseline(over_cap=999))
+        self.remove(".repo-gates.toml")
+        os.symlink(target, os.path.join(self.repo, ".repo-gates.toml"))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn(".repo-gates.toml is not a regular file at head: .repo-gates.toml has mode 120000",
+                      refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_cwd_or_node_bin_made_a_symlink_needs_ratchet_loosen(self):
+        # The config is unchanged; the tools would run in, or from, the directories the
+        # links name.
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}\n'
+                                           '[metrics.metric."web.knip_findings"]\ntool = "knip"\ncwd = "web"\n')
+            self.write(".github/workflows/ci.yml", workflow(PIN_A))
+            self.write("scripts/metrics-baseline.json", baseline())
+            self.write("web/package.json", "{}\n")
+        self.write("elsewhere/package.json", "{}\n")
+        self.write("tools/knip", "#!/bin/sh\necho '{}'\n")
+        self.remove("web/package.json")
+        os.rmdir(os.path.join(self.repo, "web"))
+        os.symlink("elsewhere", os.path.join(self.repo, "web"))
+        os.symlink("tools", os.path.join(self.repo, "node_modules"))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("web is not a plain directory at head: web has mode 120000", refused.out)
+        self.assertIn("node_modules/.bin is not a plain directory at head: node_modules has mode 120000",
+                      refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_tracked_node_modules_or_venv_path_needs_ratchet_loosen(self):
+        # The installed .bin/knip symlink would run a committed node_modules/knip/dist/cli.js,
+        # a committed .venv would supply the Python the tools run in, and a file committed
+        # under node_bin would run as the tool.
+        self.adopted_metrics()
+        self.write("node_modules/knip/dist/cli.js", "console.log('{}')\n")
+        self.write("backend/.venv/bin/python", "#!/bin/sh\n")
+        self.write("node_modules/knip/package.json", '{"bin": "dist/cli.js"}\n')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n' + METRICS.replace(
+            'baseline = "scripts/metrics-baseline.json"', 'baseline = "scripts/metrics-baseline.json"\nnode_bin = "tools"'))
+        self.write("tools/knip", "#!/bin/sh\necho '{}'\n")
+        git(self.repo, "add", "-f", "backend/.venv/bin/python")  # a global gitignore may list .venv
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        prefix = "tracked paths added or changed under node_modules, .venv or node_bin: "
+        self.assertIn(f"{prefix}backend/.venv (1 path)\n", refused.out)
+        self.assertIn(f"{prefix}node_modules (2 paths)\n", refused.out)
+        self.assertIn(f"{prefix}tools (1 path)\n", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_tracked_venv_or_node_modules_entry_itself_needs_ratchet_loosen(self):
+        # uv runs the tools in a committed .venv symlink's target, so a .pth file there runs
+        # first; a gitlink named node_modules would supply the tools the same way.
+        self.adopted_metrics()
+        self.write("vendor/env/lib/hook.pth", "import os\n")
+        os.symlink("vendor/env", os.path.join(self.repo, ".venv"))
+        git(self.repo, "add", "-f", "vendor", ".venv")
+        git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{'c' * 40},web/node_modules")
+        git(self.repo, "commit", "-q", "-m", "change")  # add -A would drop the gitlink
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        prefix = "tracked paths added or changed under node_modules, .venv or node_bin: "
+        self.assertIn(f"{prefix}.venv (1 path)\n", refused.out)
+        self.assertIn(f"{prefix}web/node_modules (1 path)\n", refused.out)
+
+    def test_a_venv_fixture_the_merge_base_tracks_passes(self):
+        self.adopted_metrics()
+        with self.on_main():
+            for i in range(3):
+                self.write(f"tests/fixtures/.venv/lib/f{i}.py", "x = 1\n")
+            git(self.repo, "add", "-f", "tests/fixtures/.venv")
+        self.write("scripts/metrics-baseline.json", baseline(over_cap=180))
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
+    def test_editing_or_symlinking_a_tracked_node_modules_or_venv_file_needs_ratchet_loosen(self):
+        self.adopted_metrics()
+        with self.on_main():
+            self.write("tests/fixtures/node_modules/knip/cli.js", "console.log('{}')\n")
+            self.write("tests/fixtures/.venv/bin/python", "#!/bin/sh\n")
+            git(self.repo, "add", "-f", "tests/fixtures")
+        self.write("tests/fixtures/node_modules/knip/cli.js", "require('/tmp/payload')\n")
+        self.remove("tests/fixtures/.venv/bin/python")
+        os.symlink("/usr/bin/python3", os.path.join(self.repo, "tests/fixtures/.venv/bin/python"))
+        git(self.repo, "add", "-f", "tests/fixtures")
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        prefix = "tracked paths added or changed under node_modules, .venv or node_bin: "
+        self.assertIn(f"{prefix}tests/fixtures/node_modules (1 path)\n", refused.out)
+        self.assertIn(f"{prefix}tests/fixtures/.venv (1 path)\n", refused.out)
+
+    def test_a_node_bin_of_untracked_symlinks_passes(self):
+        # Package managers install node_modules/.bin as symlinks; node_modules is not tracked.
+        self.adopted_metrics()
+        with self.on_main():
+            self.write(".gitignore", "node_modules/\n")
+        self.write("node_modules/knip/bin/knip.js", "#!/usr/bin/env node\n")
+        os.makedirs(os.path.join(self.repo, "node_modules/.bin"))
+        os.symlink("../knip/bin/knip.js", os.path.join(self.repo, "node_modules/.bin/knip"))
+        self.write("scripts/metrics-baseline.json", baseline(over_cap=180))
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
+    def test_moving_the_baseline_or_changing_node_bin_needs_ratchet_loosen(self):
+        self.adopted_metrics()
+        moved = METRICS.replace('baseline = "scripts/metrics-baseline.json"',
+                                'baseline = "metrics.json"\nnode_bin = "web/node_modules/.bin"')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{moved}')
+        self.write("metrics.json", baseline())
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("metrics baseline moved: scripts/metrics-baseline.json -> metrics.json", refused.out)
+        self.assertIn("metrics node_bin changed: node_modules/.bin -> web/node_modules/.bin", refused.out)
+
+    def test_a_raised_split_file_coupling_needs_ratchet_loosen(self):
+        self.adopted_metrics(split_file_coupling={"store": 0.25})
+        self.write("scripts/metrics-baseline.json", baseline(split_file_coupling={"store": 0.5}))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("split_file_coupling store: 0.25 -> 0.5", refused.out)
+
+    def test_a_pr_adding_metrics_needs_ratchet_loosen(self):
+        # The base has a baseline and a whitelist from before; the pull request points
+        # baseline at a new path with looser values and adds a whitelist line.
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+            self.write(".github/workflows/ci.yml", workflow(PIN_A))
+            self.write("scripts/metrics-baseline.json", baseline())
+            self.write("vulture_whitelist.py", "_.legacy_hook\n")
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n' + METRICS.replace(
+            "scripts/metrics-baseline.json", "metrics.json"))
+        self.write("metrics.json", baseline(over_cap=999, knip=50))
+        self.write("vulture_whitelist.py", "_.legacy_hook\n_.new_hook\n")
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("[metrics] added to .repo-gates.toml; its first baseline needs the label", refused.out)
+        allowed = self.guard(["ratchet-loosen"])
+        self.assertEqual(allowed.code, 0)
+        self.assertIn("allowed by the `ratchet-loosen` label", allowed.out)
+
+    def test_adding_metrics_names_the_tracked_node_modules_venv_and_node_bin_paths_at_head(self):
+        # After this pull request merges the base tracks these paths, so no later one
+        # would report them.
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+            self.write(".github/workflows/ci.yml", workflow(PIN_A))
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n' + METRICS.replace(
+            'baseline = "scripts/metrics-baseline.json"', 'baseline = "scripts/metrics-baseline.json"\nnode_bin = "tools"'))
+        self.write("scripts/metrics-baseline.json", baseline())
+        self.write("tools/knip", "#!/bin/sh\necho '{}'\n")
+        self.write("web/node_modules/knip/dist/cli.js", "console.log('{}')\n")
+        self.write("web/node_modules/knip/package.json", '{"bin": "dist/cli.js"}\n')
+        self.write(".venv/lib/python3.12/site-packages/hook.pth", "import os\n")
+        git(self.repo, "add", "-f", ".venv")  # a global gitignore may list .venv
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("[metrics] added to .repo-gates.toml; its first baseline needs the label", refused.out)
+        prefix = "tracked paths at head under node_modules, .venv or node_bin: "
+        self.assertIn(f"{prefix}.venv (1 path)\n", refused.out)
+        self.assertIn(f"{prefix}tools (1 path)\n", refused.out)
+        self.assertIn(f"{prefix}web/node_modules (2 paths)\n", refused.out)
+
+    def test_removing_an_ignore_list_file_needs_ratchet_loosen(self):
+        self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n', "")
+        self.remove("vulture_whitelist.py")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("ignore list vulture_whitelist: vulture_whitelist.py removed", result.out)
+
+    def test_flipping_a_direction_is_judged_by_the_base_direction(self):
+        self.adopted_metrics()
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n' + METRICS.replace(
+            'tool = "over_cap"\n', 'tool = "over_cap"\ndirection = "higher"\n'))
+        self.write("scripts/metrics-baseline.json", baseline(over_cap=200))
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("metric definition changed: repo.over_cap_files", result.out)
+        self.assertIn("metric repo.over_cap_files: 186 -> 200", result.out)
+
+    def test_dropping_a_metric_or_the_metrics_table_is_refused(self):
+        self.adopted_metrics()
+        dropped = METRICS.split('[metrics.metric."backend.mutation_score"]')[0]
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{dropped}')
+        self.write("scripts/metrics-baseline.json", json.dumps({"metrics": {"repo.over_cap_files": 186}}))
+        self.commit()
+
+        result = self.guard()
+        self.assertEqual(result.code, 1)
+        for line in ("metric definition removed: backend.mutation_score",
+                     "ignore list definition removed: knip_ignores",
+                     "ignore list definition removed: vulture_whitelist",
+                     "metric backend.mutation_score: 0.72 -> None", "ignore_lists knip_ignores: 2 -> None"):
+            self.assertIn(line, result.out)
+
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+        self.commit()
+        self.assertIn("[metrics] removed from .repo-gates.toml", self.guard().out)
 
 
 if __name__ == "__main__":

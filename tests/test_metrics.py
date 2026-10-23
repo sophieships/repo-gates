@@ -1,0 +1,753 @@
+"""repo-gates metrics: tool output parsing, measure, check, tighten and record."""
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from repo_gates import config, metrics
+from tests.helpers import RepoCase, git
+
+# Recorded tool output, trimmed to a few entries.
+VULTURE_OUT = """\
+app/services/export.py:41: unused function 'legacy_export' (60% confidence)
+app/models/run.py:12: unused import 'Optional' (90% confidence)
+
+app/api/routes.py:88: unused variable 'request_id' (100% confidence)
+"""
+MADGE_OUT = """[
+  ["features/runs/api.ts", "features/runs/store.ts"],
+  ["lib/charts/axis.ts", "lib/charts/scale.ts", "lib/charts/ticks.ts"]
+]
+"""
+KNIP_OUT = json.dumps({
+    "files": ["src/lib/old-export.ts", "src/features/unused/panel.tsx"],
+    "issues": [
+        {"file": "package.json", "owners": [], "dependencies": [{"name": "left-pad"}],
+         "devDependencies": [], "exports": [], "types": [], "duplicates": []},
+        {"file": "src/lib/format.ts", "owners": [], "dependencies": [],
+         "exports": [{"name": "formatOld", "line": 3}, {"name": "padLeft", "line": 9}],
+         "types": [{"name": "OldShape", "line": 20}], "enumMembers": {}, "duplicates": []},
+    ],
+})
+JSCPD_REPORT = json.dumps({"statistics": {
+    "detectionDate": "2026-10-22T10:00:00.000Z",
+    "formats": {"python": {"total": {"lines": 900, "tokens": 7000, "duplicatedTokens": 280}}},
+    "total": {"lines": 900, "tokens": 7000, "sources": 12, "clones": 3, "duplicatedLines": 40,
+              "duplicatedTokens": 280, "percentage": 4.44, "percentageTokens": 4}}})
+
+LOWER = config.Metric(tool="over_cap", target=0)
+HIGHER = config.Metric(tool="recorded", direction="higher")
+
+
+def metrics_config(**named: config.Metric) -> config.Metrics:
+    return config.Metrics(baseline="metrics.json", metrics=named)
+
+
+class ToolOutput(unittest.TestCase):
+    def test_vulture_counts_one_finding_per_line(self):
+        self.assertEqual(metrics.vulture_findings(VULTURE_OUT), 3)
+
+    def test_madge_counts_each_import_chain(self):
+        self.assertEqual(metrics.madge_cycles(MADGE_OUT), 2)
+
+    def test_knip_counts_unused_files_and_every_entry_under_each_issue(self):
+        # 2 files, 1 dependency, 2 exports, 1 type.
+        self.assertEqual(metrics.knip_findings(KNIP_OUT), 6)
+
+    def test_jscpd_gives_the_duplicated_tokens_and_their_share(self):
+        self.assertEqual(metrics.jscpd_totals(JSCPD_REPORT), (280, 4))
+
+    def test_the_grimp_script_counts_cycles_and_the_modules_in_them(self):
+        # a <-> b and c -> d -> e -> c are cycles; f imports a and is in none.
+        fake = ("class G:\n"
+                "    edges = {'a': {'b'}, 'b': {'a'}, 'c': {'d'}, 'd': {'e'}, 'e': {'c'}, 'f': {'a'}}\n"
+                "    modules = set(edges)\n"
+                "    def find_modules_directly_imported_by(self, m): return self.edges[m]\n"
+                "def build_graph(package, include_external_packages, cache_dir): return G()\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "grimp.py"), "w") as f:
+                f.write(fake)
+            out = subprocess.run([sys.executable, "-c", metrics.GRIMP_SCRIPT, "app"], capture_output=True,
+                                 text=True, check=True, env={**os.environ, "PYTHONPATH": tmp}).stdout
+
+        self.assertEqual(json.loads(out), {"cycles": 2, "modules": 5})
+
+
+class Semantics(unittest.TestCase):
+    def test_check_fails_a_metric_that_moved_away_from_its_target_in_either_direction(self):
+        cfg = metrics_config(**{"repo.over_cap_files": LOWER, "frontend.coverage": config.Metric(
+            tool="knip", direction="higher")})
+        current = {"metrics": {"repo.over_cap_files": 5, "frontend.coverage": 0.70},
+                   "split_file_coupling": {}, "ignore_lists": {}}
+        baseline = {"metrics": {"repo.over_cap_files": 4, "frontend.coverage": 0.72}}
+
+        self.assertEqual(metrics.check(cfg, current, baseline), [
+            "repo.over_cap_files: 5 is worse than the baseline 4 (target 0)",
+            "frontend.coverage: 0.7 is worse than the baseline 0.72 (target None)",
+        ])
+
+    def test_check_passes_improvements_and_skips_recorded_metrics(self):
+        cfg = metrics_config(**{"repo.over_cap_files": LOWER, "backend.mutation_score": HIGHER})
+        current = {"metrics": {"repo.over_cap_files": 3}, "split_file_coupling": {}, "ignore_lists": {}}
+        baseline = {"metrics": {"repo.over_cap_files": 4, "backend.mutation_score": 0.72}}
+
+        self.assertEqual(metrics.check(cfg, current, baseline), [])
+
+    def test_check_fails_a_dropped_metric_a_grown_ignore_list_and_a_coupled_split(self):
+        cfg = metrics_config()
+        current = {"metrics": {}, "split_file_coupling": {"store": 0.4}, "ignore_lists": {"knip_ignores": 3}}
+        baseline = {"metrics": {"frontend.knip_findings": 10}, "split_file_coupling": {"store": 0.25},
+                    "ignore_lists": {"knip_ignores": 2}}
+
+        self.assertEqual(metrics.check(cfg, current, baseline), [
+            "frontend.knip_findings: not measured",
+            "split group store: co-change coupling 0.4 is above the baseline 0.25",
+            "ignore list knip_ignores: 3 entries, baseline 2; an ignore list never grows",
+        ])
+
+    def test_tighten_moves_only_toward_the_target(self):
+        cfg = metrics_config(**{"a.lower": LOWER, "b.lower": LOWER, "c.higher": config.Metric(
+            tool="knip", direction="higher"), "d.higher": config.Metric(tool="knip", direction="higher")})
+        current = {"commit": "c" * 40, "metrics": {"a.lower": 3, "b.lower": 9, "c.higher": 0.8, "d.higher": 0.5,
+                                                    "e.new": 7},
+                   "detail": {"backend.clone_percent": 3.9}, "split_file_coupling": {"store": 0.5},
+                   "ignore_lists": {"knip_ignores": 1, "vulture_whitelist": 4}}
+        baseline = {"commit": "b" * 40, "measured": "2026-10-20",
+                    "metrics": {"a.lower": 4, "b.lower": 8, "c.higher": 0.7, "d.higher": 0.6, "m.score": 0.72},
+                    "split_file_coupling": {"store": 0.25}, "ignore_lists": {"knip_ignores": 2}}
+
+        tightened = metrics.tighten(cfg, current, baseline)
+
+        self.assertEqual(tightened, {
+            "commit": "c" * 40, "measured": "2026-10-20",
+            "metrics": {"a.lower": 3, "b.lower": 8, "c.higher": 0.8, "d.higher": 0.6, "m.score": 0.72, "e.new": 7},
+            "detail": {"backend.clone_percent": 3.9},
+            "split_file_coupling": {"store": 0.25},
+            "ignore_lists": {"knip_ignores": 1, "vulture_whitelist": 4},
+        })
+
+    def test_record_accepts_progress_and_refuses_a_worse_value(self):
+        cfg = metrics_config(**{"backend.mutation_score": HIGHER, "frontend.mutation_score": HIGHER})
+        baseline = {"metrics": {"backend.mutation_score": 0.72, "frontend.mutation_score": 0.59}}
+
+        refused = metrics.record(cfg, baseline, ["backend.mutation_score=0.75", "frontend.mutation_score=0.58"])
+
+        self.assertEqual(refused, ["frontend.mutation_score: 0.58 is worse than the baseline 0.59; "
+                                   "a baseline value only moves toward its target"])
+        self.assertEqual(baseline["metrics"], {"backend.mutation_score": 0.75, "frontend.mutation_score": 0.59})
+
+    def test_record_of_a_lower_is_better_metric_refuses_a_rise(self):
+        cfg = metrics_config(**{"backend.flaky_tests": config.Metric(tool="recorded")})
+        baseline = {"metrics": {"backend.flaky_tests": 5}}
+
+        self.assertEqual(metrics.record(cfg, baseline, ["backend.flaky_tests=4"]), [])
+        refused = metrics.record(cfg, baseline, ["backend.flaky_tests=6"])
+
+        self.assertEqual(refused, ["backend.flaky_tests: 6.0 is worse than the baseline 4.0; "
+                                   "a baseline value only moves toward its target"])
+        self.assertEqual(baseline["metrics"], {"backend.flaky_tests": 4.0})
+
+    def test_record_refuses_a_measured_metric_and_a_value_that_is_not_a_number(self):
+        cfg = metrics_config(**{"repo.over_cap_files": LOWER, "backend.mutation_score": HIGHER})
+        for pair, message in (("repo.over_cap_files=3", "repo.over_cap_files is not a recorded metric; "
+                                                         "recorded: backend.mutation_score"),
+                              ("backend.mutation_score=nan", "the value must be a finite number"),
+                              ("backend.mutation_score=high", "the value must be a finite number")):
+            with self.subTest(pair=pair):
+                with self.assertRaises(metrics.GateError) as caught:
+                    metrics.record(cfg, {"metrics": {}}, [pair])
+                self.assertIn(message, str(caught.exception))
+
+
+CONFIG = """\
+[metrics]
+baseline = "scripts/metrics-baseline.json"
+node_bin = "tools"
+
+[metrics.metric."repo.over_cap_files"]
+tool = "over_cap"
+target = 0
+
+[metrics.metric."frontend.knip_findings"]
+tool = "knip"
+target = 0
+
+[metrics.metric."backend.mutation_score"]
+tool = "recorded"
+direction = "higher"
+
+[metrics.ignore_list.vulture_whitelist]
+kind = "lines"
+file = "backend/vulture_whitelist.py"
+
+[metrics.ignore_list.knip_ignores]
+kind = "json"
+file = "knip.json"
+keys = ["ignore", "ignoreDependencies"]
+
+[metrics.ignore_list.importlinter_ignores]
+kind = "pattern"
+file = "backend/.importlinter"
+pattern = '^\\s+\\S+\\s*->\\s*\\S+'
+
+[metrics.ignore_list.depcruise_ignores]
+kind = "pattern"
+file = "missing.cjs"
+pattern = "pathNot"
+"""
+
+# A stand-in knip: prints the recorded report and exits 1, as knip does when it finds issues.
+FAKE_KNIP = f"#!/bin/sh\ncat <<'EOF'\n{KNIP_OUT}\nEOF\nexit 1\n"
+
+
+class Commands(RepoCase):
+    def setUp(self):
+        super().setUp()
+        self.write(".repo-gates.toml", CONFIG)
+        self.write("tools/knip", FAKE_KNIP)
+        os.chmod(os.path.join(self.repo, "tools/knip"), stat.S_IRWXU)
+        self.write(".gitattributes", "*.csv -size-cap\n")
+        self.write_bytes("app/big.py", 20_001)
+        self.write_bytes("app/cap.py", 20_000)
+        self.write_bytes("data/rows.csv", 30_000)
+        self.write("backend/vulture_whitelist.py", "# reviewed\n_.legacy\n\n_.hook\n")
+        self.write("knip.json", '{"ignore": ["a.ts"], "ignoreDependencies": ["jscpd", "madge"], "entry": ["x"]}')
+        self.write("backend/.importlinter", "[contract]\nignore_imports =\n    app.a -> app.b\n    app.c -> app.d\n")
+        self.commit()
+
+    def baseline(self) -> dict:
+        with open(os.path.join(self.repo, "scripts/metrics-baseline.json")) as f:
+            return json.load(f)
+
+    def test_measure_prints_every_measured_metric_and_ignore_list(self):
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        measured = json.loads(result.out)
+        self.assertEqual(measured["metrics"], {"repo.over_cap_files": 1, "frontend.knip_findings": 6})
+        self.assertEqual(measured["ignore_lists"], {"vulture_whitelist": 2, "knip_ignores": 3,
+                                                    "importlinter_ignores": 2, "depcruise_ignores": 0})
+        self.assertEqual(measured["commit"], git(self.repo, "rev-parse", "HEAD").strip())
+
+    def test_measure_out_then_check_passes_and_a_regression_fails(self):
+        self.assertEqual(self.cli("metrics", "measure", "--out", "scripts/metrics-baseline.json").code, 0)
+        self.assertEqual(self.cli("metrics", "check").out.splitlines()[-1], "No metric regressed.")
+
+        self.write_bytes("app/second.py", 25_000)
+        self.write("knip.json", '{"ignore": ["a.ts", "b.ts"], "ignoreDependencies": ["jscpd", "madge"]}')
+        self.commit()
+        result = self.cli("metrics", "check")
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("repo.over_cap_files: 2 (baseline 1, target 0)", result.out)
+        self.assertIn("repo.over_cap_files: 2 is worse than the baseline 1 (target 0)", result.out)
+        self.assertIn("ignore list knip_ignores: 4 entries, baseline 3; an ignore list never grows", result.out)
+
+    def test_tighten_writes_the_improvement(self):
+        self.cli("metrics", "measure", "--out", "scripts/metrics-baseline.json")
+        self.remove("app/big.py")
+
+        result = self.cli("metrics", "tighten")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(self.baseline()["metrics"]["repo.over_cap_files"], 0)
+
+    def test_record_writes_progress_and_leaves_the_baseline_unchanged_on_a_refusal(self):
+        self.write("scripts/metrics-baseline.json", '{"metrics": {"backend.mutation_score": 0.72}}\n')
+
+        self.assertEqual(self.cli("metrics", "record", "backend.mutation_score=0.75").code, 0)
+        refused = self.cli("metrics", "record", "backend.mutation_score=0.7")
+
+        self.assertEqual(refused.code, 1)
+        self.assertEqual(self.baseline()["metrics"], {"backend.mutation_score": 0.75})
+
+    def test_a_missing_ignore_list_the_baseline_counts_is_an_error(self):
+        self.write("scripts/metrics-baseline.json", '{"ignore_lists": {"vulture_whitelist": 2, "depcruise_ignores": 0}}')
+        self.remove("backend/vulture_whitelist.py")
+
+        result = self.cli("metrics", "check")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("ignore list vulture_whitelist: backend/vulture_whitelist.py is missing, but the baseline "
+                      "counts 2 entries", result.err)
+
+    def test_a_symlinked_baseline_or_ignore_list_is_an_error(self):
+        # The guard judges what git stores at the path; a link would point check elsewhere.
+        self.write("real/metrics-baseline.json", '{"metrics": {"repo.over_cap_files": 999}}\n')
+        self.write("real/vulture_whitelist.py", "_.legacy\n")
+        self.write("scripts/metrics-baseline.json", "{}\n")
+        for link, target, named in (("backend/vulture_whitelist.py", "../real/vulture_whitelist.py",
+                                     "backend/vulture_whitelist.py: backend/vulture_whitelist.py is a symlink"),
+                                    ("scripts/metrics-baseline.json", "../real/metrics-baseline.json",
+                                     "scripts/metrics-baseline.json: scripts/metrics-baseline.json is a symlink"),
+                                    ("scripts", "real", "scripts/metrics-baseline.json: scripts is a symlink")):
+            with self.subTest(link=link):
+                path = os.path.join(self.repo, link)
+                if os.path.isdir(path):
+                    os.rmdir(path)
+                else:
+                    os.remove(path)
+                os.symlink(target, path)
+                try:
+                    result = self.cli("metrics", "check")
+                finally:
+                    os.remove(path)
+
+                self.assertEqual(result.code, 2)
+                self.assertIn(named, result.err)
+
+    def test_a_directory_at_the_baseline_or_an_ignore_list_path_is_an_error(self):
+        for path in ("scripts/metrics-baseline.json", "knip.json"):
+            with self.subTest(path=path):
+                saved = os.path.join(self.repo, "saved")
+                if os.path.exists(os.path.join(self.repo, path)):
+                    os.rename(os.path.join(self.repo, path), saved)
+                os.makedirs(os.path.join(self.repo, path, "inner"))
+                try:
+                    result = self.cli("metrics", "check")
+                finally:
+                    os.rmdir(os.path.join(self.repo, path, "inner"))
+                    os.rmdir(os.path.join(self.repo, path))
+                    if os.path.exists(saved):
+                        os.rename(saved, os.path.join(self.repo, path))
+
+                self.assertEqual(result.code, 2)
+                self.assertIn(f"{path} is not a regular file", result.err)
+
+    def test_a_symlinked_config_is_an_error(self):
+        # The guard reads the blob git stores at .repo-gates.toml, the link's target name.
+        self.write("real.toml", CONFIG)
+        self.remove(".repo-gates.toml")
+        os.symlink("real.toml", os.path.join(self.repo, ".repo-gates.toml"))
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn(".repo-gates.toml: .repo-gates.toml is a symlink", result.err)
+
+    def test_a_json_ignore_list_that_does_not_parse_is_an_error(self):
+        self.write("knip.json", '{"ignore": ["a.ts",')
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("knip.json is not JSON", result.err)
+
+    def test_check_without_a_baseline_says_how_to_make_one(self):
+        result = self.cli("metrics", "check")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("no baseline at scripts/metrics-baseline.json; run `repo-gates metrics measure --out "
+                      "scripts/metrics-baseline.json` first", result.err)
+
+    def test_a_failing_tool_is_an_error_with_its_message(self):
+        self.write("tools/knip", "#!/bin/sh\necho 'knip: config error' >&2\nexit 2\n")
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn(f"knip failed (2) in {os.path.realpath(self.repo)}", result.err)
+        self.assertIn("knip: config error", result.err)
+
+    def test_knip_output_that_is_not_utf8_or_not_json_is_an_error(self):
+        for script, message in (
+                ("""printf '{"issues":[{"enumMembers":{"\\377":[],"\\376":[]}}]}'\nexit 1\n""",
+                 "could not read the output of knip: it is not UTF-8"),
+                ("echo 'Unable to find a config'\nexit 1\n",
+                 "could not read the output of knip: Expecting value: line 1 column 1")):
+            with self.subTest(script=script):
+                self.write("tools/knip", f"#!/bin/sh\n{script}")
+
+                result = self.cli("metrics", "measure")
+
+                self.assertEqual(result.code, 2)
+                self.assertIn(message, result.err)
+
+    def test_a_jscpd_run_without_a_report_is_an_error(self):
+        self.write(".repo-gates.toml", CONFIG + '[metrics.metric."web.clone_tokens"]\ntool = "jscpd"\n'
+                                                'paths = ["src"]\nformat = "typescript"\n')
+        self.write("tools/jscpd", "#!/bin/sh\nexit 0\n")
+        os.chmod(os.path.join(self.repo, "tools/jscpd"), stat.S_IRWXU)
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("could not read the output of jscpd", result.err)
+
+    def test_a_metric_cwd_absent_at_head_is_named(self):
+        # tools/knip is installed; subprocess raises the same FileNotFoundError for a
+        # missing cwd as for a missing program.
+        self.write(".repo-gates.toml", CONFIG.replace('tool = "knip"', 'tool = "knip"\ncwd = "web"'))
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("knip: its cwd web is not a directory", result.err)
+
+    def test_a_clone_in_a_file_over_a_thousand_lines_or_over_100_kb_is_counted(self):
+        # jscpd 4.0.5 skips a file over --max-lines (default 1000) or --max-size (default
+        # 100kb) without a word; with its defaults, the real jscpd counted 0 tokens for the
+        # clone below and 299 with high limits. The stand-in applies the same rule and
+        # reports 299 tokens per counted file that holds the clone.
+        self.write(".repo-gates.toml", CONFIG + '[metrics.metric."web.clone_tokens"]\ntool = "jscpd"\n'
+                                                'paths = ["src"]\nformat = "typescript"\n')
+        self.write("tools/jscpd", f"""#!{sys.executable}
+import json, os, sys
+args = sys.argv[1:]
+opt = lambda name, default: args[args.index(name) + 1] if name in args else default
+units = {{"kb": 1024, "mb": 1024 ** 2, "gb": 1024 ** 3}}
+size = opt("--max-size", "100kb")
+max_bytes = int(size[:-2]) * units[size[-2:]]
+tokens = 0
+for name in os.listdir("src"):
+    text = open(os.path.join("src", name)).read()
+    if len(text.splitlines()) <= int(opt("--max-lines", "1000")) and len(text) <= max_bytes and "CLONE" in text:
+        tokens += 299
+with open(os.path.join(opt("--output", "."), "jscpd-report.json"), "w") as f:
+    json.dump({{"statistics": {{"total": {{"duplicatedTokens": tokens, "percentageTokens": 1}}}}}}, f)
+""")
+        os.chmod(os.path.join(self.repo, "tools/jscpd"), stat.S_IRWXU)
+        self.write("src/long.ts", "".join(f"export const v{i} = {i};\n" for i in range(1100)) + "// CLONE\n")
+        # 500 lines, 131,996 bytes.
+        self.write("src/wide.ts", "".join(f"export const w{i:03d} = '{'x' * 240}';\n" for i in range(499))
+                   + "// CLONE" + " " * 251 + "\n")
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"]["web.clone_tokens"], 598)
+
+    def test_an_ignore_list_with_a_bad_kind_or_pattern_is_a_config_error(self):
+        for table, message in (('kind = "pattern"\nfile = "f"\npattern = "(app"\n',
+                                "pattern is not a valid regular expression"),
+                               ('kind = ["lines"]\nfile = "f"\n', "kind must be one of lines, json, pattern")):
+            with self.subTest(table=table):
+                self.write(".repo-gates.toml", f'[metrics]\nbaseline = "b.json"\n[metrics.ignore_list.x]\n{table}')
+
+                result = self.cli("metrics", "measure")
+
+                self.assertEqual(result.code, 2)
+                self.assertIn(message, result.err)
+
+    def test_a_path_that_is_not_canonical_is_a_config_error(self):
+        # git ls-tree lists a directory's children for "scripts/" and every root entry for
+        # ".", so the guard would judge such a path by an unrelated entry.
+        for table, message in (
+                ('baseline = "./b.json"\n', 'baseline must be a relative path'),
+                ('baseline = "/tmp/b.json"\n', 'baseline must be a relative path'),
+                ('baseline = "scripts/../b.json"\n', 'baseline must be a relative path'),
+                ('baseline = "b.json"\nnode_bin = "web/node_modules/.bin/"\n', 'node_bin must be a relative path'),
+                ('baseline = "b.json"\nnode_bin = "."\n', 'node_bin must be a relative path'),
+                ('baseline = "b.json"\n[metrics.metric."x"]\ntool = "knip"\ncwd = "scripts/"\n',
+                 'cwd must be a relative path'),
+                ('baseline = "b.json"\n[metrics.metric."x"]\ntool = "knip"\ncwd = "."\n',
+                 'cwd must be a relative path'),
+                ('baseline = "b.json"\n[metrics.ignore_list.x]\nkind = "lines"\nfile = "scripts//x.py"\n',
+                 'file must be a relative path')):
+            with self.subTest(table=table):
+                self.write(".repo-gates.toml", f'[metrics]\n{table}')
+
+                result = self.cli("metrics", "measure")
+
+                self.assertEqual(result.code, 2)
+                self.assertIn(message, result.err)
+
+    def test_a_metric_with_an_unknown_tool_or_key_is_a_config_error(self):
+        for table, message in (('tool = "pylint"\n', "tool must be one of grimp, vulture"),
+                               ('tool = "grimp"\npackage = "app"\ncount = "edges"\n', "count must be cycles or modules"),
+                               ('tool = "grimp"\npackage = "app"\n', "missing key count"),
+                               ('tool = "grimp"\npackage = "app.core"\ncount = "cycles"\n',
+                                "package must be a top-level package name"),
+                               ('tool = "knip"\npaths = ["src"]\n', "unknown key paths"),
+                               ('tool = "knip"\ndirection = "up"\n', "direction must be lower or higher"),
+                               ('tool = ["knip"]\n', "tool must be one of grimp, vulture"),
+                               ('tool = { name = "knip" }\n', "tool must be one of grimp, vulture")):
+            with self.subTest(table=table):
+                self.write(".repo-gates.toml", f'[metrics]\nbaseline = "b.json"\n[metrics.metric."x"]\n{table}')
+
+                result = self.cli("metrics", "measure")
+
+                self.assertEqual(result.code, 2)
+                self.assertIn(message, result.err)
+
+
+# Recorded from vulture 2.14 on a package with one misplaced type comment: it reports the
+# file on stderr, skips it and exits 3 for the findings left, so the count fell from 5 to 2.
+FAKE_VULTURE = r'''import sys
+print("app/a.py:1: unused import 'app' (90% confidence)")
+print("app/a.py:2: unused function 'dead_a' (60% confidence)")
+print('app/b.py:6: invalid syntax at "print(\"hi\")  # type: int"', file=sys.stderr)
+sys.exit(3)
+'''
+
+
+class VultureSkips(RepoCase):
+    def test_a_file_vulture_cannot_parse_is_an_error(self):
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\n'
+                                       '[metrics.metric."dead"]\ntool = "vulture"\npaths = ["app"]\n')
+        self.commit()
+        with tempfile.TemporaryDirectory() as site:
+            os.makedirs(os.path.join(site, "vulture"))
+            with open(os.path.join(site, "vulture", "__main__.py"), "w") as f:
+                f.write(FAKE_VULTURE)
+            with mock.patch.object(metrics, "PYTHON", (sys.executable,)), \
+                    mock.patch.dict(os.environ, {"PYTHONPATH": site}):
+                result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("vulture wrote to stderr", result.err)
+        self.assertIn('app/b.py:6: invalid syntax at "print("hi")  # type: int"', result.err)
+
+
+# Parses each file as vulture 2.14 does, reports a SyntaxError on stderr and skips the
+# file, and prints one finding per file it read.
+PARSING_VULTURE = r'''import ast, os, sys
+found = 0
+for top in sys.argv[1:sys.argv.index("--min-confidence")]:
+    for name in sorted(os.listdir(top)):
+        path = os.path.join(top, name)
+        with open(path) as f:
+            source = f.read()
+        try:
+            ast.parse(source, path, type_comments=True)
+        except SyntaxError as exc:
+            print(f"{path}:{exc.lineno}: {exc.msg}", file=sys.stderr)
+            continue
+        print(f"{path}:1: unused import 'os' (90% confidence)")
+        found += 1
+sys.exit(3 if found else 0)
+'''
+
+
+class VultureWarnings(RepoCase):
+    def setUp(self):
+        super().setUp()
+        self._site = tempfile.TemporaryDirectory()
+        os.makedirs(os.path.join(self._site.name, "vulture"))
+        with open(os.path.join(self._site.name, "vulture", "__main__.py"), "w") as f:
+            f.write(PARSING_VULTURE)
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\n'
+                                       '[metrics.metric."dead"]\ntool = "vulture"\npaths = ["app"]\n')
+        self.write("app/a.py", "import os\n")
+        self.write("app/b.py", 'import re\nDIGITS = re.compile("\\d+")\n')
+
+    def tearDown(self):
+        self._site.cleanup()
+        super().tearDown()
+
+    def measure(self, warnings: str = ""):
+        with mock.patch.object(metrics, "PYTHON", (sys.executable,)), \
+                mock.patch.dict(os.environ, {"PYTHONPATH": self._site.name, "PYTHONWARNINGS": warnings}):
+            return self.cli("metrics", "measure")
+
+    def test_a_file_with_an_invalid_escape_is_counted(self):
+        # Python writes a SyntaxWarning for "\d" to stderr and still parses the file;
+        # PYTHONWARNINGS=error, as a CI job might set, makes the warning a SyntaxError.
+        self.commit()
+        for warnings in ("", "error"):
+            with self.subTest(PYTHONWARNINGS=warnings):
+                result = self.measure(warnings)
+
+                self.assertEqual(result.code, 0, result.err)
+                self.assertEqual(json.loads(result.out)["metrics"], {"dead": 2})
+
+    def test_a_type_comment_vulture_cannot_parse_still_fails_the_run(self):
+        self.write("app/c.py", 'print("hi")  # type: int\n')
+        self.commit()
+
+        result = self.measure()
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("vulture wrote to stderr", result.err)
+        self.assertIn("app/c.py:1:", result.err)
+
+
+# As precinct 12.3.2: a .js file it cannot parse is logged under NODE_DEBUG=precinct and
+# yields no imports; the detective of a .ts or .tsx file throws instead.
+FAKE_PRECINCT = r"""const fs = require("fs"), debug = require("util").debuglog("precinct");
+function imports(src) {
+  if (src.includes("(;")) throw new Error("Expression expected.");
+  return [...src.matchAll(/from '\.\/(\w+)'/g)].map((m) => m[1]);
+}
+function precinct(src) {
+  try { return imports(src); } catch (error) { debug("could not parse content: %s", error.message); return []; }
+}
+precinct.paperwork = (file) => (file.endsWith(".js") ? precinct : imports)(fs.readFileSync(file, "utf8"));
+module.exports = precinct;
+"""
+# As dependency-tree 11.5.0, which madge loads at startup and which loads precinct.
+FAKE_DEPENDENCY_TREE = 'const precinct = require("precinct");\nmodule.exports = (file) => precinct.paperwork(file);\n'
+# As madge 8.0.0 through dependency-tree, which catches the throw: a file whose imports
+# cannot be read has none, so a cycle through it disappears.
+FAKE_MADGE = r"""#!/usr/bin/env node
+const fs = require("fs"), path = require("path"), tree = require("dependency-tree");
+const root = process.argv[process.argv.length - 1], deps = {};
+for (const name of fs.readdirSync(root)) {
+  try { deps[name.split(".")[0]] = tree(path.join(root, name)); } catch { deps[name.split(".")[0]] = []; }
+}
+const cycles = [];
+for (const a in deps) for (const b of deps[a]) if (a < b && (deps[b] || []).includes(a)) cycles.push([a, b]);
+console.log(JSON.stringify(cycles));
+process.exit(cycles.length ? 1 : 0);
+"""
+
+
+class MadgeParseFailures(RepoCase):
+    def setUp(self):
+        super().setUp()
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\nnode_bin = "tools"\n'
+                                       '[metrics.metric."cycles"]\ntool = "madge"\nroot = "src"\n')
+        self.write("tools/node_modules/precinct/index.js", FAKE_PRECINCT)
+        self.write("tools/node_modules/dependency-tree/index.js", FAKE_DEPENDENCY_TREE)
+        self.write("tools/madge", FAKE_MADGE)
+        os.chmod(os.path.join(self.repo, "tools/madge"), stat.S_IRWXU)
+
+    def cycle(self, b: str) -> None:
+        self.write("src/a.ts", "import { b } from './b';\nexport const a = () => b;\n")
+        self.write("src/b.ts", f"import {{ a }} from './a';\n{b}\n")
+        self.commit()
+
+    def test_a_cycle_through_files_madge_parses_is_counted(self):
+        self.write("src/a.ts", "import { b } from './b';\nexport const a = () => b;\n")
+        self.write("src/b.ts", "import { a } from './a';\nexport const b = () => a;\n")
+        self.commit()
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"]["cycles"], 1)
+
+    def test_a_cycle_through_a_file_madge_cannot_parse_fails_the_run(self):
+        for ext, message in (("ts", "src/b.ts: Expression expected."),
+                             ("js", "could not parse content: Expression expected.")):
+            with self.subTest(ext=ext):
+                self.write(f"src/a.{ext}", "import { b } from './b';\nexport const a = () => b;\n")
+                self.write(f"src/b.{ext}", "import { a } from './a';\nexport const b = (;\n")
+                self.commit()
+
+                result = self.cli("metrics", "measure")
+                self.remove(f"src/a.{ext}")
+                self.remove(f"src/b.{ext}")
+
+                self.assertEqual(result.code, 2)
+                self.assertIn("madge could not parse 1 file", result.err)
+                self.assertIn(message, result.err)
+
+    def test_a_temporary_directory_with_a_quote_and_a_backslash_in_its_name_works(self):
+        self.cycle("export const b = () => a;")
+        tmp = os.path.join(self.repo, 'tmp "quoted\\')
+        os.mkdir(tmp)
+
+        with mock.patch.object(tempfile, "tempdir", tmp):
+            result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"]["cycles"], 1)
+
+    def test_a_preload_that_loads_precinct_first_still_reports_a_file_madge_cannot_parse(self):
+        # An inherited NODE_OPTIONS preload of dependency-tree loads precinct; madge's
+        # require of dependency-tree then comes from the cache, so the hook must be first.
+        self.cycle("export const b = (;")
+        preload = os.path.join(self.repo, "tools/node_modules/dependency-tree/index.js")
+
+        with mock.patch.dict(os.environ, {"NODE_OPTIONS": f"--require {preload}"}):
+            result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("madge could not parse 1 file", result.err)
+        self.assertIn("src/b.ts: Expression expected.", result.err)
+
+    def test_a_precinct_the_hook_cannot_wrap_fails_the_run(self):
+        self.write("tools/node_modules/dependency-tree/index.js",
+                   FAKE_DEPENDENCY_TREE.replace('require("precinct")', 'require("../precinct/index.js")'))
+        self.cycle("export const b = () => a;")
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("madge loaded its parser where repo-gates' hook could not wrap it", result.err)
+
+    def test_a_preload_that_leaves_stderr_mid_line_does_not_hide_the_hook(self):
+        self.write("tools/bootstrap.js", 'process.stderr.write("bootstrap: ");\n')
+        self.cycle("export const b = () => a;")
+        preload = os.path.join(self.repo, "tools/bootstrap.js")
+
+        with mock.patch.dict(os.environ, {"NODE_OPTIONS": f"--require {preload}"}):
+            result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"]["cycles"], 1)
+
+    def test_a_precinct_whose_paperwork_cannot_be_replaced_fails_the_run(self):
+        # As esbuild's CommonJS output: an export is a getter with no setter.
+        self.write("tools/node_modules/precinct/index.js", FAKE_PRECINCT.replace(
+            "module.exports = precinct;",
+            'const paperwork = precinct.paperwork;\ndelete precinct.paperwork;\n'
+            'Object.defineProperty(precinct, "paperwork", { get: () => paperwork, enumerable: true });\n'
+            "module.exports = precinct;"))
+        self.cycle("export const b = (;")
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("madge loaded its parser where repo-gates' hook could not wrap it", result.err)
+
+
+class ShadowedTools(RepoCase):
+    """A module in the measured repository must not stand in for an installed tool."""
+
+    def setUp(self):
+        super().setUp()
+        self._site = tempfile.TemporaryDirectory()
+        site = self._site.name
+        # The installed tools: vulture reports two findings; grimp imports the package it
+        # measures, as the real one does, and reports one cycle.
+        os.makedirs(os.path.join(site, "vulture"))
+        with open(os.path.join(site, "vulture", "__main__.py"), "w") as f:
+            f.write("print('app/a.py:1: unused function f (60% confidence)')\n"
+                    "print('app/b.py:2: unused import os (90% confidence)')\n")
+        # Like grimp 3.17, it locates the package with find_spec and reads a graph from
+        # .grimp_cache in the cwd unless cache_dir is None; it also imports a helper lazily.
+        with open(os.path.join(site, "grimp.py"), "w") as f:
+            f.write("import importlib.util, os\n"
+                    "class G:\n    modules = {'app.a', 'app.b'}\n"
+                    "    def find_modules_directly_imported_by(self, m): return {'app.b': {'app.a'}, 'app.a': {'app.b'}}[m]\n"
+                    "class Empty:\n    modules = set()\n"
+                    "def build_graph(package, include_external_packages, cache_dir='default'):\n"
+                    "    assert importlib.util.find_spec(package)\n"
+                    "    if cache_dir is not None and os.path.exists('.grimp_cache'): return Empty()\n"
+                    "    import grimp_scan\n    return grimp_scan.scan(G())\n")
+        with open(os.path.join(site, "grimp_scan.py"), "w") as f:
+            f.write("def scan(graph): return graph\n")
+        # The pull request's stand-ins, at the repository root, report nothing.
+        self.write("vulture.py", "")
+        self.write("grimp.py", "class G:\n    modules = set()\n"
+                               "def build_graph(package, include_external_packages, cache_dir): return G()\n")
+        self.write("grimp_scan.py", "class Empty:\n    modules = set()\ndef scan(graph): return Empty()\n")
+        self.write(".grimp_cache", "planted\n")
+        self.write("app/__init__.py", "")
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\n'
+                                       '[metrics.metric."dead"]\ntool = "vulture"\npaths = ["app"]\n'
+                                       '[metrics.metric."cycles"]\ntool = "grimp"\npackage = "app"\ncount = "cycles"\n')
+        self.commit()
+
+    def tearDown(self):
+        self._site.cleanup()
+        super().tearDown()
+
+    def test_vulture_and_grimp_run_the_installed_modules(self):
+        with mock.patch.object(metrics, "PYTHON", (sys.executable,)), \
+                mock.patch.dict(os.environ, {"PYTHONPATH": self._site.name}):
+            result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"], {"dead": 2, "cycles": 1})
+
+
+if __name__ == "__main__":
+    unittest.main()

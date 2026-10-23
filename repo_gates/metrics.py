@@ -1,0 +1,588 @@
+"""The architecture-metrics ratchet, declared under [metrics] in .repo-gates.toml.
+
+    measure [--out FILE]   print (or write) the current metrics as JSON
+    check                  fail when a metric is worse than the baseline or an ignore list
+                           has grown
+    tighten                rewrite the baseline with every metric that improved; a value
+                           never moves away from its target
+    record KEY=VALUE ...   store a metric measured outside CI (mutation scores); a value
+                           worse than the baseline is refused
+
+Each metric has a tool, a direction (lower or higher is better) and a target. The tools
+run from the repository's own environment: Python tools through `uv run --quiet
+--no-sync python` in the metric's cwd, Node tools from [metrics] node_bin. repo-gates installs
+none of them.
+
+The baseline is JSON at [metrics] baseline: the measured metrics, recorded metrics,
+split groups (files split from one, whose co-change share over the last 400 commits must
+not rise) and ignore-list sizes. `repo-gates guard` refuses a pull request that loosens
+it without the `ratchet-loosen` label.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+from . import file_size, gitio
+from .config import PATH as CONFIG_PATH
+from .config import Config, IgnoreList, Metric, Metrics, regular_file
+from .gitio import GateError
+
+PYTHON = ("uv", "run", "--quiet", "--no-sync", "python")
+COUPLING_COMMITS = 400
+
+# Strongly connected components with more than one module, by Tarjan's algorithm. It runs
+# under -P, so the repository is not on sys.path while grimp loads; the measured package
+# is then found through the cwd appended last, behind the installed and standard modules.
+# grimp locates a top-level package with find_spec without running it and parses its
+# files statically; cache_dir=None keeps it from reading a .grimp_cache in the tree.
+GRIMP_SCRIPT = """\
+import grimp, json, os, sys
+sys.path.append(os.getcwd())
+g = grimp.build_graph(sys.argv[1], include_external_packages=False, cache_dir=None)
+index = {}; low = {}; stack = []; on = set(); out = []; n = [0]
+sys.setrecursionlimit(100000)
+def strong(v):
+    index[v] = low[v] = n[0]; n[0] += 1; stack.append(v); on.add(v)
+    for w in g.find_modules_directly_imported_by(v):
+        if w not in index: strong(w); low[v] = min(low[v], low[w])
+        elif w in on: low[v] = min(low[v], index[w])
+    if low[v] == index[v]:
+        comp = []
+        while True:
+            w = stack.pop(); on.discard(w); comp.append(w)
+            if w == v: break
+        if len(comp) > 1: out.append(comp)
+for m in sorted(g.modules):
+    if m not in index: strong(m)
+print(json.dumps({"cycles": len(out), "modules": sum(len(c) for c in out)}))
+"""
+
+
+# madge reads imports through precinct and drops those of a file it cannot parse. precinct
+# reports a .js file it cannot parse only under NODE_DEBUG=precinct; for .ts and .tsx the
+# detective throws, and dependency-tree catches the error and logs it only under
+# NODE_DEBUG=tree, which writes gigabytes. This preload names each file whose imports
+# precinct.paperwork failed to read. It wraps precinct only when a require("precinct")
+# passes through it, so it says when it has; madge loads precinct through dependency-tree
+# at startup, so a run without that line read files the hook never saw.
+MADGE_HOOK = """\
+const Module = require("module"), load = Module._load;
+Module._load = function (request) {
+  const exported = load.apply(this, arguments);
+  if (request === "precinct" && typeof exported.paperwork === "function" && !exported.paperwork.repoGates) {
+    const paperwork = exported.paperwork;
+    const wrapper = function (file) {
+      try { return paperwork.apply(this, arguments); } catch (error) {
+        process.stderr.write(`repo-gates: could not parse ${file}: ${error.message}\\n`);
+        throw error;
+      }
+    };
+    exported.paperwork = wrapper;
+    if (exported.paperwork === wrapper) {
+      wrapper.repoGates = true;
+      process.stderr.write("\\nrepo-gates: precinct hooked\\n");
+    }
+  }
+  return exported;
+};
+"""
+MADGE_UNPARSED = re.compile(r"^(?:PRECINCT \d+: could not parse content: |repo-gates: could not parse ).*$", re.M)
+MADGE_HOOKED = re.compile(r"^repo-gates: precinct hooked$", re.M)
+
+
+def python(*args: str) -> list[str]:
+    """The repository's Python in safe-path mode: a module in the measured tree, such as a
+    pull request's own vulture.py, cannot replace the installed tool. -W ignore, which
+    takes precedence over PYTHONWARNINGS, keeps a warning such as the SyntaxWarning for an
+    invalid escape off stderr, where vulture reports a file it cannot parse."""
+    return [*PYTHON, "-P", "-W", "ignore", *args]
+
+
+def run_tool(tool: str, cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (0,), silent: bool = False,
+             env: dict[str, str] | None = None, unparsed: re.Pattern | None = None,
+             hooked: re.Pattern | None = None) -> str:
+    """Run a measuring tool and return its stdout, which must be UTF-8; any other exit code
+    is an error. When silent is set, anything the tool writes to stderr is an error too:
+    vulture reports a file it cannot parse there, skips the file and exits as though it
+    had read it. Each line of stderr that unparsed matches is a file the tool could not
+    parse, which is an error as well, and so is a stderr that hooked does not match: the
+    hook that reports those files did not attach."""
+    try:
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, env=env)
+    except FileNotFoundError as exc:
+        raise GateError(f"{cmd[0]} is not installed; install the repository's analysis tools first") from exc
+    full = proc.stderr.decode(errors="replace")
+    stderr = full[-4000:]
+    if proc.returncode not in ok_codes:
+        raise GateError(f"{tool} failed ({proc.returncode}) in {cwd}:\n{stderr}")
+    if silent and proc.stderr:
+        raise GateError(f"{tool} wrote to stderr in {cwd}; it skips a file it cannot parse, so its count "
+                        f"would be low:\n{stderr}")
+    if hooked and not hooked.search(full):
+        raise GateError(f"{tool} loaded its parser where repo-gates' hook could not wrap it (through an ESM "
+                        f"import or a require by path, for example), so a file it cannot parse would go "
+                        f"unreported in {cwd}:\n{stderr}")
+    failed = unparsed.findall(full) if unparsed else []
+    if failed:
+        raise GateError(f"{tool} could not parse {len(failed)} file(s) in {cwd} and dropped their imports, "
+                        "so its count would be low:\n" + "\n".join(failed[:20]))
+    return utf8(tool, proc.stdout)
+
+
+def utf8(tool: str, raw: bytes) -> str:
+    try:
+        return raw.decode()
+    except UnicodeDecodeError as exc:
+        raise GateError(f"could not read the output of {tool}: it is not UTF-8 ({exc})") from exc
+
+
+def tool_json(tool: str, out: str):
+    try:
+        return json.loads(out)
+    except ValueError as exc:
+        raise GateError(f"could not read the output of {tool}: {exc}") from exc
+
+
+class Measurer:
+    """Runs the tools for one measurement; grimp runs once per package for both of its counts."""
+
+    def __init__(self, root: Path, config: Metrics):
+        self.root, self.config = root, config
+        self._grimp: dict[tuple[Path, str], dict[str, int]] = {}
+        self.detail: dict[str, float] = {}
+
+    def _cwd(self, metric: Metric) -> Path:
+        """The metric's cwd, checked first: subprocess raises the same FileNotFoundError for
+        a missing cwd as for a missing tool."""
+        cwd = metric.options.get("cwd", ".")
+        if not (self.root / cwd).is_dir():
+            raise GateError(f"{metric.tool}: its cwd {cwd} is not a directory")
+        return self.root / cwd
+
+    def _bin(self, tool: str) -> str:
+        return str(self.root / self.config.node_bin / tool)
+
+    def value(self, metric: Metric) -> int:
+        tool, options, cwd = metric.tool, metric.options, self._cwd(metric)
+        if tool == "grimp":
+            key = (cwd, options["package"])
+            if key not in self._grimp:
+                out = run_tool("grimp", python("-c", GRIMP_SCRIPT, options["package"]), cwd)
+                self._grimp[key] = tool_json("grimp", out)
+            return self._grimp[key][options["count"]]
+        if tool == "vulture":
+            return vulture_findings(run_tool("vulture", self._vulture_cmd(metric, cwd), cwd, ok_codes=(0, 3),
+                                             silent=True))
+        if tool == "jscpd":
+            tokens, percent = self._jscpd(metric, cwd)
+            if "percent" in options:
+                self.detail[options["percent"]] = percent
+            return tokens
+        if tool == "madge":
+            cmd = [self._bin("madge"), "--extensions", options.get("extensions", "ts,tsx")]
+            if "ts_config" in options:
+                cmd += ["--ts-config", options["ts_config"]]
+            cmd += ["--circular", "--json", options["root"]]
+            with tempfile.TemporaryDirectory() as tmp:
+                hook = Path(tmp) / "parse-hook.js"
+                hook.write_text(MADGE_HOOK)
+                # First, so that no inherited preload loads precinct before the hook; Node
+                # reads a backslash inside a double-quoted NODE_OPTIONS value as an escape.
+                quoted = str(hook).replace("\\", "\\\\").replace('"', '\\"')
+                env = {**os.environ, "NODE_DEBUG": "precinct",
+                       "NODE_OPTIONS": f'--require "{quoted}" {os.environ.get("NODE_OPTIONS", "")}'.strip()}
+                return madge_cycles(run_tool("madge", cmd, cwd, ok_codes=(0, 1), env=env, unparsed=MADGE_UNPARSED,
+                                             hooked=MADGE_HOOKED))
+        if tool == "knip":
+            return knip_findings(run_tool("knip", [self._bin("knip"), "--no-config-hints", "--reporter", "json"],
+                                          cwd, ok_codes=(0, 1)))
+        if tool == "over_cap":
+            return over_cap_files(self.root)
+        raise GateError(f"{tool} metrics are recorded with `repo-gates metrics record`, not measured")
+
+    def _vulture_cmd(self, metric: Metric, cwd: Path) -> list[str]:
+        cmd = [*python("-m", "vulture"), *metric.options["paths"],
+               "--min-confidence", str(metric.options.get("min_confidence", 60))]
+        whitelist = metric.options.get("whitelist")
+        if whitelist and (cwd / whitelist).exists():
+            cmd.append(str(cwd / whitelist))
+        return cmd
+
+    def _jscpd(self, metric: Metric, cwd: Path) -> tuple[int, float]:
+        options = metric.options
+        # jscpd skips a file over 1,000 lines or 100 KB by default without a word, so the
+        # limits are set high enough to count every file.
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = [self._bin("jscpd"), "--mode", "strict", "--min-tokens", "50", "--min-lines", "5",
+                   "--max-lines", "100000000", "--max-size", "10gb",
+                   "--format", options["format"], "--reporters", "json", "--output", tmp]
+            if "ignore" in options:
+                cmd += ["--ignore", options["ignore"]]
+            run_tool("jscpd", [*cmd, *options["paths"]], cwd)
+            try:
+                report = (Path(tmp) / "jscpd-report.json").read_bytes()
+            except FileNotFoundError as exc:
+                raise GateError(f"could not read the output of jscpd: {exc}") from exc
+        return jscpd_totals(utf8("jscpd", report))
+
+
+def vulture_findings(out: str) -> int:
+    """vulture prints one finding per line."""
+    return len([line for line in out.splitlines() if line.strip()])
+
+
+def jscpd_totals(report: str) -> tuple[int, float]:
+    """Return the duplicated token count and percentage from jscpd's JSON report."""
+    total = tool_json("jscpd", report)["statistics"]["total"]
+    return total["duplicatedTokens"], total["percentageTokens"]
+
+
+def madge_cycles(out: str) -> int:
+    """madge --circular --json prints a list of import chains."""
+    return len(tool_json("madge", out))
+
+
+def knip_findings(out: str) -> int:
+    """Count every unused file and every entry under each issue knip reports."""
+    report = tool_json("knip", out)
+    count = len(report.get("files", []))
+    for issue in report.get("issues", []):
+        for value in issue.values():
+            if isinstance(value, (list, dict)):
+                count += len(value)
+    return count
+
+
+def over_cap_files(root: Path) -> int:
+    """Count tracked files over the file-size cap that the cap does not skip."""
+    paths = [p for p in gitio.text("ls-files", "-z").split("\0") if p]
+    attrs = gitio.attributes(paths, None)
+    return sum(1 for p in paths if not file_size.is_skipped(attrs.get(p, {}))
+               and (root / p).is_file() and (root / p).stat().st_size > file_size.CAP)
+
+
+def split_file_coupling(groups: dict[str, list[str]]) -> dict[str, float]:
+    """Per split group, the share of recent commits touching it that touch more than one of its files."""
+    log = gitio.text("log", "--no-merges", f"-{COUPLING_COMMITS}", "--name-only", "--format=%x00")
+    touched = [set(c.strip().splitlines()) for c in log.split("\0") if c.strip()]
+    result = {}
+    for name, files in groups.items():
+        hits = [len(c & set(files)) for c in touched if c & set(files)]
+        result[name] = round(sum(1 for h in hits if h > 1) / len(hits), 3) if hits else 0.0
+    return result
+
+
+def ignore_list_size(root: Path, kind: str, options: dict) -> int:
+    """Count the entries of one ignore list; a missing file has none."""
+    path = regular_file(root, options["file"])
+    return count_entries(kind, options, path.read_text()) if path.exists() else 0
+
+
+def count_entries(kind: str, options: dict, text: str) -> int:
+    if kind == "lines":
+        return sum(1 for line in text.splitlines() if line.strip() and not line.startswith("#"))
+    if kind == "json":
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            raise GateError(f"{options['file']} is not JSON: {exc}") from exc
+        return sum(len(data.get(key, [])) for key in options["keys"])
+    return len(re.findall(options["pattern"], text, re.MULTILINE))
+
+
+def measure(root: Path, config: Metrics, baseline: dict | None) -> dict:
+    """Measure every metric that is not recorded; split groups come from the baseline."""
+    measurer = Measurer(root, config)
+    metrics = {name: measurer.value(m) for name, m in config.metrics.items() if m.tool != "recorded"}
+    groups = (baseline or {}).get("split_groups", {})
+    return {
+        "commit": gitio.text("rev-parse", "HEAD").strip(),
+        "metrics": metrics,
+        "detail": measurer.detail,
+        "split_groups": groups,
+        "split_file_coupling": split_file_coupling(groups),
+        "ignore_lists": ignore_list_sizes(root, config, baseline or {}),
+    }
+
+
+def ignore_list_sizes(root: Path, config: Metrics, baseline: dict) -> dict[str, int]:
+    """Count every ignore list. A missing file counts 0 only when the baseline has no
+    entries for it, so deleting a list cannot pass for emptying it."""
+    counts = {}
+    for name, il in config.ignore_lists.items():
+        base = baseline.get("ignore_lists", {}).get(name)
+        if base and not (root / il.options["file"]).exists():
+            raise GateError(f"ignore list {name}: {il.options['file']} is missing, but the baseline counts "
+                            f"{base} entries; restore it, or drop its count from the baseline, which "
+                            "needs ratchet-loosen")
+        counts[name] = ignore_list_size(root, il.kind, il.options)
+    return counts
+
+
+def worse(config: Metrics, key: str, value: float, base: float) -> bool:
+    """Whether value moved away from the target compared with base."""
+    metric = config.metrics.get(key)
+    higher = metric is not None and metric.direction == "higher"
+    return value < base if higher else value > base
+
+
+def check(config: Metrics, current: dict, baseline: dict) -> list[str]:
+    """Return one line per regression."""
+    failures = []
+    for key, base in baseline.get("metrics", {}).items():
+        metric = config.metrics.get(key)
+        if base is None or (metric is not None and metric.tool == "recorded"):
+            continue
+        value = current["metrics"].get(key)
+        if value is None:
+            failures.append(f"{key}: not measured")
+        elif worse(config, key, value, base):
+            failures.append(f"{key}: {value} is worse than the baseline {base} (target {_target(config, key)})")
+    for name, base in baseline.get("split_file_coupling", {}).items():
+        value = current["split_file_coupling"].get(name, 0.0)
+        if value > base:
+            failures.append(f"split group {name}: co-change coupling {value} is above the baseline {base}")
+    for name, base in baseline.get("ignore_lists", {}).items():
+        value = current["ignore_lists"].get(name, 0)
+        if value > base:
+            failures.append(f"ignore list {name}: {value} entries, baseline {base}; an ignore list never grows")
+    return failures
+
+
+def _target(config: Metrics, key: str) -> float | None:
+    metric = config.metrics.get(key)
+    return metric.target if metric else None
+
+
+def tighten(config: Metrics, current: dict, baseline: dict) -> dict:
+    """Move every baseline value to the current one where the current one is better."""
+    out = json.loads(json.dumps(baseline))
+    out.setdefault("metrics", {})
+    for key, value in current["metrics"].items():
+        base = out["metrics"].get(key)
+        if base is None or not worse(config, key, value, base):
+            out["metrics"][key] = value
+    for section in ("split_file_coupling", "ignore_lists"):
+        old = baseline.get(section, {})
+        out[section] = {name: min(value, old.get(name, value)) for name, value in current[section].items()}
+    out["detail"] = current["detail"]
+    out["commit"] = current["commit"]
+    return out
+
+
+def record(config: Metrics, baseline: dict, pairs: list[str]) -> list[str]:
+    """Store recorded metrics in baseline; return one line per value refused."""
+    refused = []
+    for pair in pairs:
+        key, _, raw = pair.partition("=")
+        metric = config.metrics.get(key)
+        if metric is None or metric.tool != "recorded":
+            recorded = sorted(k for k, m in config.metrics.items() if m.tool == "recorded")
+            raise GateError(f"{key} is not a recorded metric; recorded: {', '.join(recorded) or 'none'}")
+        try:
+            value = float(raw)
+        except ValueError:
+            value = math.nan
+        if not math.isfinite(value):
+            raise GateError(f"{pair}: the value must be a finite number")
+        base = baseline.setdefault("metrics", {}).get(key)
+        if base is not None and worse(config, key, value, base):
+            refused.append(f"{key}: {value} is worse than the baseline {base}; "
+                           "a baseline value only moves toward its target")
+        else:
+            baseline["metrics"][key] = value
+    return refused
+
+
+def _refuse_constant(name: str) -> float:
+    """Refuse NaN and Infinity, which compare false with every number."""
+    raise ValueError(f"{name} is not a number the ratchet can compare")
+
+
+def parse_baseline(text: str, where: str) -> dict:
+    try:
+        return json.loads(text, parse_constant=_refuse_constant)
+    except ValueError as exc:
+        raise GateError(f"{where}: {exc}") from exc
+
+
+def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str]:
+    """Return one line per way head's metrics config, baseline or ignore lists are looser
+    than merge_base's.
+
+    Directions come from the merge base's config, so a change cannot flip a metric's
+    direction to make a regression look like progress. Adding a metric or an ignore list
+    is not loosening; changing or removing one is, and so is defining a metric the merge
+    base's baseline already holds, because the definition sets the direction check uses.
+    A merge base without [metrics] has nothing to judge the first baseline by, so adding
+    [metrics] is loosening. A config, baseline or ignore-list file that is not a regular
+    file at head (a symlink, whose blob is its target's name) is loosening too: the metrics
+    commands read the working tree, which follows the link.
+    """
+    link = _link_at(head, CONFIG_PATH)
+    found = [f"{CONFIG_PATH} is not a regular file at head: {link}"] if link else []
+    if old.metrics is None:
+        if new.metrics is None:
+            return found
+        # After this merges the base tracks every path at head, so they are judged now.
+        return [*found, "[metrics] added to .repo-gates.toml; its first baseline needs the label",
+                *_installed_tree_paths(gitio.list_files(head), [new.metrics.node_bin], "at head")]
+    if new.metrics is None:
+        return [*found, "[metrics] removed from .repo-gates.toml"]
+    if new.metrics.baseline != old.metrics.baseline:
+        found.append(f"metrics baseline moved: {old.metrics.baseline} -> {new.metrics.baseline}")
+    if new.metrics.node_bin != old.metrics.node_bin:
+        found.append(f"metrics node_bin changed: {old.metrics.node_bin} -> {new.metrics.node_bin}")
+    for label, before, after in (("metric", old.metrics.metrics, new.metrics.metrics),
+                                 ("ignore list", old.metrics.ignore_lists, new.metrics.ignore_lists)):
+        for name in sorted(before):
+            if after.get(name) != before[name]:
+                found.append(f"{label} definition {'changed' if name in after else 'removed'}: {name}")
+    for name, il in sorted(old.metrics.ignore_lists.items()):
+        found += _ignore_file_loosenings(name, il, merge_base, head)
+    files = {new.metrics.baseline} | {il.options["file"] for il in new.metrics.ignore_lists.values()}
+    for path in sorted(files | {il.options["file"] for il in old.metrics.ignore_lists.values()}):
+        link = _link_at(head, path)
+        if link:
+            found.append(f"{path} is not a regular file at head: {link}")
+    # The tools run in each cwd and from node_bin; an installed node_modules is untracked,
+    # so its .bin symlinks are not in the tree.
+    dirs = {m.node_bin for m in (old.metrics, new.metrics)}
+    dirs |= {metric.options["cwd"] for m in (old.metrics, new.metrics) for metric in m.metrics.values()
+             if "cwd" in metric.options}
+    for path in sorted(dirs):
+        link = _link_at(head, path, directory=True)
+        if link:
+            found.append(f"{path} is not a plain directory at head: {link}")
+    # Only paths added or changed since the merge base count, so a fixture the base
+    # already tracks passes.
+    changed = gitio.text("diff-tree", "-r", "--no-renames", "--diff-filter=AMT", "--name-only", "-z",
+                         merge_base, head).split("\0")
+    found += _installed_tree_paths(changed, sorted({old.metrics.node_bin, new.metrics.node_bin}),
+                                   "added or changed")
+    base = _baseline_at(merge_base, old.metrics.baseline)
+    for name in sorted(new.metrics.metrics.keys() - old.metrics.metrics.keys()):
+        if name in base.get("metrics", {}):
+            found.append(f"metric definition added for a baselined key: {name}")
+    now = _baseline_at(head, new.metrics.baseline)
+    for key, value in base.get("metrics", {}).items():
+        after = now.get("metrics", {}).get(key)
+        if value is not None and (after is None or worse(old.metrics, key, after, value)):
+            found.append(f"metric {key}: {value} -> {after}")
+    for name, members in base.get("split_groups", {}).items():
+        if now.get("split_groups", {}).get(name) != members:
+            found.append(f"split_groups {name}: changed or dropped")
+    for section in ("ignore_lists", "split_file_coupling"):
+        for name, value in base.get(section, {}).items():
+            after = now.get(section, {}).get(name)
+            if after is None or after > value:
+                found.append(f"{section} {name}: {value} -> {after}")
+    return found
+
+
+def _installed_tree_paths(paths: list[str], bins: list[str], which: str) -> list[str]:
+    """One line per directory holding any of paths that is, or is inside, a directory named
+    node_modules or .venv, or is under a node_bin. The tools and the Python they run in come
+    from installed, untracked trees; a tracked entry there (a symlink or a submodule too)
+    would run in their place."""
+    counts: dict[str, int] = {}
+    for path in paths:
+        parts = path.split("/")
+        hit = next((i for i, part in enumerate(parts) if part in ("node_modules", ".venv")), None)
+        top = "/".join(parts[:hit + 1]) if hit is not None else next(
+            (b for b in bins if path.startswith(f"{b}/")), None)
+        if top:
+            counts[top] = counts.get(top, 0) + 1
+    return [f"tracked paths {which} under node_modules, .venv or node_bin: {top} ({n} path{'' if n == 1 else 's'})"
+            for top, n in sorted(counts.items())]
+
+
+def _link_at(rev: str, path: str, directory: bool = False) -> str | None:
+    """Name the first part of path that is a symlink or a submodule at rev, or a leaf that
+    is not a regular file (a directory when directory is set). A symlinked directory hides
+    the path from git while check follows it, so every prefix is read; a path absent at
+    rev ends the walk."""
+    parts, leaf = path.split("/"), ("040000",) if directory else ("100644", "100755")
+    for i in range(1, len(parts) + 1):
+        prefix = "/".join(parts[:i])
+        mode = gitio.mode(rev, prefix)
+        if mode is None:
+            return None
+        if mode in ("120000", "160000") or (i == len(parts) and mode not in leaf):
+            return f"{prefix} has mode {mode}"
+    return None
+
+
+def _ignore_file_loosenings(name: str, il: IgnoreList, merge_base: str, head: str) -> list[str]:
+    """Any edit to an ignore list's file is loosening, deletions included. Deleting lines
+    from a Python whitelist can turn the text that remains into live names, and a json or
+    pattern file holds rules beside its counted entries."""
+    path = il.options["file"]
+    before, after = gitio.read_file(merge_base, path), gitio.read_file(head, path)
+    if before == after:
+        return []
+    if after is None:
+        return [f"ignore list {name}: {path} removed"]
+    return [f"ignore list {name}: {path} changed; any edit to an ignore list's file needs the label"]
+
+
+def _baseline_at(rev: str, path: str) -> dict:
+    """The baseline committed at rev; a commit without one has an empty baseline."""
+    raw = gitio.read_file(rev, path)
+    return parse_baseline(raw.decode(), f"{path} at {rev[:12]}") if raw is not None else {}
+
+
+def run(command: str, config: Config, out: str | None = None, pairs: list[str] | None = None) -> int:
+    if config.metrics is None:
+        raise GateError("the [metrics] table is missing from .repo-gates.toml")
+    metrics = config.metrics
+    out_path = Path(out).absolute() if out else None
+    # Every path in the config, and every path git prints, is relative to the root.
+    root = Path(gitio.text("rev-parse", "--show-toplevel").strip())
+    os.chdir(root)
+    path = regular_file(root, metrics.baseline)
+    baseline = parse_baseline(path.read_text(), metrics.baseline) if path.exists() else None
+    if command == "record":
+        if baseline is None:
+            raise GateError(f"no baseline at {metrics.baseline}; run `repo-gates metrics measure --out` first")
+        refused = record(metrics, baseline, pairs or [])
+        if refused:
+            print("Not recorded:\n  " + "\n  ".join(refused))
+            return 1
+        path.write_text(json.dumps(baseline, indent=1) + "\n")
+        print(f"Recorded in {metrics.baseline}: {', '.join(pairs or [])}")
+        return 0
+
+    current = measure(root, metrics, baseline)
+    if command == "measure":
+        text = json.dumps(current, indent=1) + "\n"
+        if out_path:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(text)
+        else:
+            print(text, end="")
+        return 0
+    if baseline is None:
+        raise GateError(f"no baseline at {metrics.baseline}; run `repo-gates metrics measure --out "
+                        f"{metrics.baseline}` first")
+    if command == "tighten":
+        path.write_text(json.dumps(tighten(metrics, current, baseline), indent=1) + "\n")
+        print(f"Baseline tightened at {current['commit'][:10]}.")
+        return 0
+    failures = check(metrics, current, baseline)
+    for key, value in current["metrics"].items():
+        print(f"{key}: {value} (baseline {baseline.get('metrics', {}).get(key)}, target {_target(metrics, key)})")
+    for name, value in current["ignore_lists"].items():
+        print(f"ignore list {name}: {value}")
+    if failures:
+        print("\nA metric regressed:\n  " + "\n  ".join(failures))
+        return 1
+    print("No metric regressed.")
+    return 0

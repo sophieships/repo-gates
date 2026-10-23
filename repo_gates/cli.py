@@ -1,4 +1,4 @@
-"""repo-gates: the PR-size gate, the file-size cap and the guard over their config.
+"""repo-gates: the PR-size gate, the file-size cap, the metrics ratchet and the guard over their config.
 
 Exit status: 0 the gate passed, 1 the gate failed, 2 a usage or environment error.
 """
@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import ceilings, config, file_size, gitio, guard, size
+from . import ceilings, config, file_size, gitio, guard, metrics, size
 from .gitio import GateError
 
 
@@ -35,6 +35,15 @@ def parser() -> argparse.ArgumentParser:
     g.add_argument("--base", required=True)
     g.add_argument("--head", default="HEAD")
     g.add_argument("--pr", type=int)
+
+    m = sub.add_parser("metrics", help="the architecture-metrics ratchet declared under [metrics]")
+    msub = m.add_subparsers(dest="metrics_command", required=True)
+    measure = msub.add_parser("measure", help="print the current metrics as JSON")
+    measure.add_argument("--out", help="write the JSON to this file instead")
+    msub.add_parser("check", help="fail when a metric is worse than the baseline or an ignore list grew")
+    msub.add_parser("tighten", help="move the baseline to every metric that improved")
+    rec = msub.add_parser("record", help="store metrics measured outside CI, such as mutation scores")
+    rec.add_argument("pairs", nargs="+", metavar="KEY=VALUE")
     return p
 
 
@@ -49,6 +58,9 @@ def run(args: argparse.Namespace) -> int:
             return file_size.run(before, None, config.load(None))
         base, head = (gitio.resolve(r) for r in args.range)
         return file_size.run(gitio.merge_base(base, head), head, config.load(head))
+    if args.command == "metrics":
+        return metrics.run(args.metrics_command, config.load_worktree(),
+                           out=getattr(args, "out", None), pairs=getattr(args, "pairs", None))
     base, head = gitio.resolve(args.base), gitio.resolve(args.head)
     if args.command == "size":
         return size.run(base, head, config.load(head), args.pr)

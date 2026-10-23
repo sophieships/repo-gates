@@ -690,9 +690,8 @@ module.exports = precinct;
 FAKE_DEPENDENCY_TREE = 'const precinct = require("precinct");\nmodule.exports = (file) => precinct.paperwork(file);\n'
 # As madge 8.0.0 --json through dependency-tree, which catches the throw: a file whose
 # imports cannot be read has none, so a cycle through it disappears. It reads the files in
-# root with one of the --extensions. With --circular it prints the chains madge 8.0.0's
-# lib/cyclic.js finds and exits 1 when there are any. Each run appends a line to madge.log
-# beside it.
+# root with one of the --extensions, and fails under --circular, whose chains repo-gates
+# does not read. Each run appends a line to madge.log beside it.
 FAKE_MADGE = r"""#!/usr/bin/env node
 const fs = require("fs"), path = require("path"), tree = require("dependency-tree");
 const args = process.argv.slice(2);
@@ -702,28 +701,11 @@ const root = args[args.length - 1], deps = {};
 for (const name of fs.readdirSync(root).sort().filter((n) => extensions.includes(path.extname(n).slice(1)))) {
   try { deps[name.split(".")[0]] = tree(path.join(root, name)); } catch { deps[name.split(".")[0]] = []; }
 }
-if (!args.includes("--circular")) {
-  console.log(JSON.stringify(deps));
-  process.exit(0);
+if (args.includes("--circular")) {
+  console.log("--circular prints chains, not the import graph");
+  process.exit(1);
 }
-const chains = [], resolved = {}, unresolved = {};
-function resolver(id) {
-  unresolved[id] = true;
-  for (const dep of deps[id] || []) {
-    if (resolved[dep]) continue;
-    if (unresolved[dep]) {
-      let seen = false;
-      chains.push(Object.keys(unresolved).filter((m) => (seen = seen || m === dep) && unresolved[m]));
-      continue;
-    }
-    resolver(dep);
-  }
-  resolved[id] = true;
-  unresolved[id] = false;
-}
-Object.keys(deps).forEach(resolver);
-console.log(JSON.stringify(chains));
-process.exit(chains.length ? 1 : 0);
+console.log(JSON.stringify(deps));
 """
 
 

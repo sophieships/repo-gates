@@ -454,8 +454,9 @@ class Commands(RepoCase):
         result = self.cli("metrics", "measure")
 
         self.assertEqual(result.code, 2)
-        self.assertIn(f"knip failed (2) in {os.path.realpath(self.repo)}", result.err)
-        self.assertIn("knip: config error", result.err)
+        # knip printed nothing on stdout, so there is no stdout section.
+        self.assertEqual(result.err, f"repo-gates: knip failed (2) in {os.path.realpath(self.repo)}:\n"
+                                     "stderr:\nknip: config error\n")
 
     def test_knip_output_that_is_not_utf8_or_not_json_is_an_error(self):
         for script, message in (
@@ -789,7 +790,8 @@ class MadgeParseFailures(RepoCase):
 
         self.assertEqual(result.code, 2)
         self.assertIn("madge failed (1)", result.err)
-        self.assertIn("Error: ENOENT: no such file or directory, stat 'src'", result.err)
+        self.assertIn("stderr:\n\nrepo-gates: precinct hooked\n"
+                      "stdout:\n\n✖ Error: ENOENT: no such file or directory, stat 'src'\n", result.err)
 
     def test_a_madge_metric_without_count_counts_the_cycles(self):
         # a <-> b and b <-> c are two chains and one component.

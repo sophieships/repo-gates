@@ -95,7 +95,8 @@ def run_tool(tool: str, cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (
              env: dict[str, str] | None = None, unparsed: re.Pattern | None = None,
              hooked: re.Pattern | None = None) -> str:
     """Run a measuring tool and return its stdout, which must be UTF-8; any other exit code
-    is an error, which shows the end of stderr and of stdout, where madge prints a crash.
+    is an error, which shows the end of stderr and of stdout (where madge prints a crash),
+    each under its name and left out when empty.
     When silent is set, anything the tool writes to stderr is an error too: vulture
     reports a file it cannot parse there, skips the file and exits as though it had read
     it. Each line of stderr that unparsed matches is a file the tool could not
@@ -117,7 +118,9 @@ def run_tool(tool: str, cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (
     stderr = full[-4000:]
     if returncode not in ok_codes:
         printed = stdout.decode(errors="replace")[-4000:]
-        raise GateError(f"{tool} failed ({returncode}) in {cwd}:\n{stderr}{printed}")
+        tails = [name + ":\n" + tail.rstrip("\n") for name, tail in (("stderr", stderr), ("stdout", printed))
+                 if tail]
+        raise GateError(f"{tool} failed ({returncode}) in {cwd}:\n" + "\n".join(tails))
     if silent and raw_stderr:
         raise GateError(f"{tool} wrote to stderr in {cwd}; it skips a file it cannot parse, so its count "
                         f"would be low:\n{stderr}")

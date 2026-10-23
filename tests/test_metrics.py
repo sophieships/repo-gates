@@ -50,6 +50,17 @@ KNIP_OUT = json.dumps({"issues": [
                                   {"name": "padLeft", "line": 3, "col": 14, "pos": 102}],
              types=[{"name": "OldShape", "line": 2, "col": 13, "pos": 63}]),
 ]})
+# As knip 5.61.3 --reporter json --include classMembers: unused files in a top-level
+# files array, and enum and class members grouped under their enum or class.
+KNIP5_OUT = (
+    '{"files":["src/orphan.ts","src/stale.ts"],"issues":[{"file":"src/a.ts","dependencies":[],'
+    '"devDependencies":[],"optionalPeerDependencies":[],"unlisted":[],"binaries":[],"unresolved":[],'
+    '"exports":[{"name":"unusedExport","line":2,"col":14,"pos":33}],"types":[],'
+    '"enumMembers":{"Colour":[{"name":"Green","line":3,"col":27,"pos":77},'
+    '{"name":"Blue","line":3,"col":34,"pos":84}]},'
+    '"classMembers":{"Shape":[{"name":"perimeter","line":6,"col":3,"pos":137},'
+    '{"name":"scale","line":7,"col":3,"pos":165}]},"duplicates":[]}]}'
+)
 JSCPD_REPORT = json.dumps({"statistics": {
     "detectionDate": "2026-10-22T10:00:00.000Z",
     "formats": {"python": {"total": {"lines": 900, "tokens": 7000, "duplicatedTokens": 280}}},
@@ -84,6 +95,18 @@ class ToolOutput(unittest.TestCase):
     def test_knip_counts_unused_files_and_every_entry_under_each_issue(self):
         # 2 files, 1 dependency, 2 exports, 1 type.
         self.assertEqual(metrics.knip_findings(KNIP_OUT), 6)
+
+    def test_knip_5_counts_its_unused_files_and_each_enum_and_class_member(self):
+        # 2 files, 1 export, 2 members of Colour, 2 members of Shape.
+        self.assertEqual(metrics.knip_findings(KNIP5_OUT), 7)
+
+    def test_knip_5_counts_a_second_member_under_one_enum(self):
+        report = json.loads(KNIP5_OUT)
+        report["issues"][0]["enumMembers"] = {"Colour": [{"name": "Green", "line": 3, "col": 27, "pos": 77}]}
+        one = metrics.knip_findings(json.dumps(report))
+        report["issues"][0]["enumMembers"]["Colour"].append({"name": "Blue", "line": 3, "col": 34, "pos": 84})
+
+        self.assertEqual((one, metrics.knip_findings(json.dumps(report))), (6, 7))
 
     def test_knip_leaves_the_owners_of_each_row_out(self):
         # As knip 6.41 with a CODEOWNERS file: each row names its owners.

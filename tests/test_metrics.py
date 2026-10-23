@@ -672,6 +672,17 @@ class MadgeParseFailures(RepoCase):
         self.assertEqual(result.code, 2)
         self.assertIn("madge loaded its parser where repo-gates' hook could not wrap it", result.err)
 
+    def test_a_preload_that_leaves_stderr_mid_line_does_not_hide_the_hook(self):
+        self.write("tools/bootstrap.js", 'process.stderr.write("bootstrap: ");\n')
+        self.cycle("export const b = () => a;")
+        preload = os.path.join(self.repo, "tools/bootstrap.js")
+
+        with mock.patch.dict(os.environ, {"NODE_OPTIONS": f"--require {preload}"}):
+            result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"]["cycles"], 1)
+
 
 class ShadowedTools(RepoCase):
     """A module in the measured repository must not stand in for an installed tool."""

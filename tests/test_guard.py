@@ -4,7 +4,7 @@ import json
 import os
 import unittest
 
-from tests.helpers import FakeGitHub, RepoCase
+from tests.helpers import FakeGitHub, RepoCase, git
 
 PIN_A = "a" * 40
 PIN_B = "b" * 40
@@ -483,6 +483,33 @@ class MetricsGuard(RepoCase):
         self.assertIn("scripts/metrics-baseline.json is not a regular file at head: scripts has mode 120000",
                       refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_baseline_inside_a_submodule_needs_ratchet_loosen(self):
+        # git stores only a commit id for a submodule, so no blob at the baseline path is
+        # judged while check reads whatever checkout the submodule has.
+        self.adopted_metrics()
+        git(self.repo, "rm", "-r", "-q", "--cached", "scripts")
+        git(self.repo, "update-index", "--add", "--cacheinfo",
+            f"160000,{git(self.repo, 'rev-parse', 'HEAD').strip()},scripts")
+        git(self.repo, "commit", "-q", "-m", "submodule")
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("scripts/metrics-baseline.json is not a regular file at head: scripts has mode 160000",
+                      refused.out)
+
+    def test_a_directory_at_the_baseline_path_needs_ratchet_loosen(self):
+        self.adopted_metrics()
+        self.remove("scripts/metrics-baseline.json")
+        self.write("scripts/metrics-baseline.json/inner.json", baseline())
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("scripts/metrics-baseline.json is not a regular file at head: "
+                      "scripts/metrics-baseline.json has mode 040000", refused.out)
 
     def test_an_ignore_list_kept_behind_a_symlink_needs_ratchet_loosen(self):
         # The link is unchanged; the pull request edits the file it points to.

@@ -577,6 +577,7 @@ class MetricsGuard(RepoCase):
         self.adopted_metrics()
         self.write("node_modules/knip/dist/cli.js", "console.log('{}')\n")
         self.write("backend/.venv/bin/python", "#!/bin/sh\n")
+        self.write("node_modules/knip/package.json", '{"bin": "dist/cli.js"}\n')
         self.write(".repo-gates.toml", f'version = "{PIN_A}"\n' + METRICS.replace(
             'baseline = "scripts/metrics-baseline.json"', 'baseline = "scripts/metrics-baseline.json"\nnode_bin = "tools"'))
         self.write("tools/knip", "#!/bin/sh\necho '{}'\n")
@@ -586,10 +587,10 @@ class MetricsGuard(RepoCase):
         refused = self.guard()
 
         self.assertEqual(refused.code, 1)
-        self.assertIn("tracked path under node_modules, .venv or node_bin at head: backend/.venv/bin/python", refused.out)
-        self.assertIn("tracked path under node_modules, .venv or node_bin at head: node_modules/knip/dist/cli.js",
-                      refused.out)
-        self.assertIn("tracked path under node_modules, .venv or node_bin at head: tools/knip", refused.out)
+        prefix = "tracked paths added or changed under node_modules, .venv or node_bin: "
+        self.assertIn(f"{prefix}backend/.venv (1 path)\n", refused.out)
+        self.assertIn(f"{prefix}node_modules (2 paths)\n", refused.out)
+        self.assertIn(f"{prefix}tools (1 path)\n", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
     def test_a_tracked_venv_or_node_modules_entry_itself_needs_ratchet_loosen(self):
@@ -605,8 +606,23 @@ class MetricsGuard(RepoCase):
         refused = self.guard()
 
         self.assertEqual(refused.code, 1)
-        self.assertIn("tracked path under node_modules, .venv or node_bin at head: .venv", refused.out)
-        self.assertIn("tracked path under node_modules, .venv or node_bin at head: web/node_modules", refused.out)
+        prefix = "tracked paths added or changed under node_modules, .venv or node_bin: "
+        self.assertIn(f"{prefix}.venv (1 path)\n", refused.out)
+        self.assertIn(f"{prefix}web/node_modules (1 path)\n", refused.out)
+
+    def test_a_venv_fixture_the_merge_base_tracks_passes(self):
+        self.adopted_metrics()
+        with self.on_main():
+            for i in range(3):
+                self.write(f"tests/fixtures/.venv/lib/f{i}.py", "x = 1\n")
+            git(self.repo, "add", "-f", "tests/fixtures/.venv")
+        self.write("scripts/metrics-baseline.json", baseline(over_cap=180))
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
 
     def test_a_node_bin_of_untracked_symlinks_passes(self):
         # Package managers install node_modules/.bin as symlinks; node_modules is not tracked.

@@ -399,12 +399,21 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
             found.append(f"{path} is not a plain directory at head: {link}")
     # The tools and the Python they run in come from installed, untracked trees; a tracked
     # entry named node_modules or .venv (a symlink or a submodule too), one inside such a
-    # directory, or one under node_bin would run in their place.
-    bins = {old.metrics.node_bin, new.metrics.node_bin}
-    for path in gitio.git("ls-tree", "-r", "--full-tree", "--name-only", "-z", head).decode(
-            errors="replace").split("\0"):
-        if {"node_modules", ".venv"} & set(path.split("/")) or any(path.startswith(f"{b}/") for b in bins):
-            found.append(f"tracked path under node_modules, .venv or node_bin at head: {path}")
+    # directory, or one under node_bin would run in their place. Only paths added or
+    # changed since the merge base count, so a fixture the base already tracks passes.
+    bins = sorted({old.metrics.node_bin, new.metrics.node_bin})
+    counts: dict[str, int] = {}
+    for path in gitio.text("diff-tree", "-r", "--no-renames", "--diff-filter=AMT", "--name-only", "-z",
+                           merge_base, head).split("\0"):
+        parts = path.split("/")
+        hit = next((i for i, part in enumerate(parts) if part in ("node_modules", ".venv")), None)
+        top = "/".join(parts[:hit + 1]) if hit is not None else next(
+            (b for b in bins if path.startswith(f"{b}/")), None)
+        if top:
+            counts[top] = counts.get(top, 0) + 1
+    for top, n in sorted(counts.items()):
+        found.append(f"tracked paths added or changed under node_modules, .venv or node_bin: {top} "
+                     f"({n} path{'' if n == 1 else 's'})")
     base = _baseline_at(merge_base, old.metrics.baseline)
     for name in sorted(new.metrics.metrics.keys() - old.metrics.metrics.keys()):
         if name in base.get("metrics", {}):

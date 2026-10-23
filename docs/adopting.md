@@ -404,6 +404,14 @@ without `ratchet-loosen`.
    keys = ["ignore", "ignoreDependencies", "ignoreBinaries", "ignoreUnresolved"]
    ```
 
+   For grimp and madge, `count = "cycles"` counts the import cycles (each group of
+   modules that reach one another through imports is one), `"modules"` the modules in
+   them and `"edges"` the imports between two modules of one cycle. `edges` sits beside
+   `cycles` because an import that merges two cycles into one lowers `cycles`, and an
+   import added inside a cycle leaves `cycles` and `modules` as they were; both raise
+   `edges`. A madge metric without `count` counts `cycles`. The README has the full
+   definitions.
+
    A metric with no target to reach (clone tokens, mutation scores) leaves `target`
    out. Name a metric `<area>.<what>` so the baseline reads on its own.
 3. Write the first baseline and commit it:

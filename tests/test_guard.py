@@ -686,6 +686,31 @@ class MetricsGuard(RepoCase):
         self.assertEqual(allowed.code, 0)
         self.assertIn("allowed by the `ratchet-loosen` label", allowed.out)
 
+    def test_adding_metrics_names_the_tracked_node_modules_venv_and_node_bin_paths_at_head(self):
+        # After this pull request merges the base tracks these paths, so no later one
+        # would report them.
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+            self.write(".github/workflows/ci.yml", workflow(PIN_A))
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n' + METRICS.replace(
+            'baseline = "scripts/metrics-baseline.json"', 'baseline = "scripts/metrics-baseline.json"\nnode_bin = "tools"'))
+        self.write("scripts/metrics-baseline.json", baseline())
+        self.write("tools/knip", "#!/bin/sh\necho '{}'\n")
+        self.write("web/node_modules/knip/dist/cli.js", "console.log('{}')\n")
+        self.write("web/node_modules/knip/package.json", '{"bin": "dist/cli.js"}\n')
+        self.write(".venv/lib/python3.12/site-packages/hook.pth", "import os\n")
+        git(self.repo, "add", "-f", ".venv")  # a global gitignore may list .venv
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("[metrics] added to .repo-gates.toml; its first baseline needs the label", refused.out)
+        prefix = "tracked paths at head under node_modules, .venv or node_bin: "
+        self.assertIn(f"{prefix}.venv (1 path)\n", refused.out)
+        self.assertIn(f"{prefix}tools (1 path)\n", refused.out)
+        self.assertIn(f"{prefix}web/node_modules (2 paths)\n", refused.out)
+
     def test_removing_an_ignore_list_file_needs_ratchet_loosen(self):
         self.ignore_files('{"ignore": [\n  "a.ts",\n  "b.ts"\n]}\n', "")
         self.remove("vulture_whitelist.py")

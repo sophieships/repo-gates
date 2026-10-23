@@ -219,7 +219,8 @@ under `node_bin`, or named `node_modules` or `.venv` (a symlink or submodule inc
 or inside such a directory anywhere in the tree, is loosening too, because it would run
 in place of an installed tool or the Python the tools run in. The guard reports one line
 per such directory with its path count; paths the merge base already tracks, such as a
-test fixture, pass.
+test fixture, pass. A pull request that adds `[metrics]` is judged by every such path at
+head, because once it merges the merge base tracks them all.
 Adding a metric that the baseline does not hold, or an ignore list, passes.
 The guard does not judge the tools' own config files (`.knip.json`, `[tool.vulture]`,
 `.madgerc`, `package.json#jscpd`), inline suppressions, `package.json` lifecycle scripts

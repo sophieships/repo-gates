@@ -428,7 +428,9 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
     if old.metrics is None:
         if new.metrics is None:
             return found
-        return [*found, "[metrics] added to .repo-gates.toml; its first baseline needs the label"]
+        # After this merges the base tracks every path at head, so they are judged now.
+        return [*found, "[metrics] added to .repo-gates.toml; its first baseline needs the label",
+                *_installed_tree_paths(gitio.list_files(head), [new.metrics.node_bin], "at head")]
     if new.metrics is None:
         return [*found, "[metrics] removed from .repo-gates.toml"]
     if new.metrics.baseline != old.metrics.baseline:
@@ -456,23 +458,12 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
         link = _link_at(head, path, directory=True)
         if link:
             found.append(f"{path} is not a plain directory at head: {link}")
-    # The tools and the Python they run in come from installed, untracked trees; a tracked
-    # entry named node_modules or .venv (a symlink or a submodule too), one inside such a
-    # directory, or one under node_bin would run in their place. Only paths added or
-    # changed since the merge base count, so a fixture the base already tracks passes.
-    bins = sorted({old.metrics.node_bin, new.metrics.node_bin})
-    counts: dict[str, int] = {}
-    for path in gitio.text("diff-tree", "-r", "--no-renames", "--diff-filter=AMT", "--name-only", "-z",
-                           merge_base, head).split("\0"):
-        parts = path.split("/")
-        hit = next((i for i, part in enumerate(parts) if part in ("node_modules", ".venv")), None)
-        top = "/".join(parts[:hit + 1]) if hit is not None else next(
-            (b for b in bins if path.startswith(f"{b}/")), None)
-        if top:
-            counts[top] = counts.get(top, 0) + 1
-    for top, n in sorted(counts.items()):
-        found.append(f"tracked paths added or changed under node_modules, .venv or node_bin: {top} "
-                     f"({n} path{'' if n == 1 else 's'})")
+    # Only paths added or changed since the merge base count, so a fixture the base
+    # already tracks passes.
+    changed = gitio.text("diff-tree", "-r", "--no-renames", "--diff-filter=AMT", "--name-only", "-z",
+                         merge_base, head).split("\0")
+    found += _installed_tree_paths(changed, sorted({old.metrics.node_bin, new.metrics.node_bin}),
+                                   "added or changed")
     base = _baseline_at(merge_base, old.metrics.baseline)
     for name in sorted(new.metrics.metrics.keys() - old.metrics.metrics.keys()):
         if name in base.get("metrics", {}):
@@ -491,6 +482,23 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
             if after is None or after > value:
                 found.append(f"{section} {name}: {value} -> {after}")
     return found
+
+
+def _installed_tree_paths(paths: list[str], bins: list[str], which: str) -> list[str]:
+    """One line per directory holding any of paths that is, or is inside, a directory named
+    node_modules or .venv, or is under a node_bin. The tools and the Python they run in come
+    from installed, untracked trees; a tracked entry there (a symlink or a submodule too)
+    would run in their place."""
+    counts: dict[str, int] = {}
+    for path in paths:
+        parts = path.split("/")
+        hit = next((i for i, part in enumerate(parts) if part in ("node_modules", ".venv")), None)
+        top = "/".join(parts[:hit + 1]) if hit is not None else next(
+            (b for b in bins if path.startswith(f"{b}/")), None)
+        if top:
+            counts[top] = counts.get(top, 0) + 1
+    return [f"tracked paths {which} under node_modules, .venv or node_bin: {top} ({n} path{'' if n == 1 else 's'})"
+            for top, n in sorted(counts.items())]
 
 
 def _link_at(rev: str, path: str, directory: bool = False) -> str | None:

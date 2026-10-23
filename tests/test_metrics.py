@@ -729,6 +729,21 @@ class MadgeParseFailures(RepoCase):
         self.assertEqual(json.loads(result.out)["metrics"],
                          {"src.edges": 2, "lib.edges": 4, "ts.cycles": 1, "ts_js.cycles": 2})
 
+    def test_a_madge_crash_fails_the_run_with_its_message(self):
+        # As madge 8.0.0 without --circular: exit 1 means it crashed, and it prints the
+        # stack to stdout.
+        self.write("tools/madge", "#!/usr/bin/env node\n"
+                                  'require("dependency-tree");\n'
+                                  "console.log(\"\\n✖ Error: ENOENT: no such file or directory, stat 'src'\\n\");\n"
+                                  "process.exit(1);\n")
+        self.commit()
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("madge failed (1)", result.err)
+        self.assertIn("Error: ENOENT: no such file or directory, stat 'src'", result.err)
+
     def test_a_madge_metric_without_count_counts_the_cycles(self):
         # a <-> b and b <-> c are two chains and one component.
         self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\nnode_bin = "tools"\n'

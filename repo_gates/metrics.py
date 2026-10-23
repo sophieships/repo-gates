@@ -95,9 +95,10 @@ def run_tool(tool: str, cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (
              env: dict[str, str] | None = None, unparsed: re.Pattern | None = None,
              hooked: re.Pattern | None = None) -> str:
     """Run a measuring tool and return its stdout, which must be UTF-8; any other exit code
-    is an error. When silent is set, anything the tool writes to stderr is an error too:
-    vulture reports a file it cannot parse there, skips the file and exits as though it
-    had read it. Each line of stderr that unparsed matches is a file the tool could not
+    is an error, which shows the end of stderr and of stdout, where madge prints a crash.
+    When silent is set, anything the tool writes to stderr is an error too: vulture
+    reports a file it cannot parse there, skips the file and exits as though it had read
+    it. Each line of stderr that unparsed matches is a file the tool could not
     parse, which is an error as well, and so is a stderr that hooked does not match: the
     hook that reports those files did not attach.
 
@@ -115,7 +116,8 @@ def run_tool(tool: str, cmd: list[str], cwd: Path, ok_codes: tuple[int, ...] = (
     full = raw_stderr.decode(errors="replace")
     stderr = full[-4000:]
     if returncode not in ok_codes:
-        raise GateError(f"{tool} failed ({returncode}) in {cwd}:\n{stderr}")
+        printed = stdout.decode(errors="replace")[-4000:]
+        raise GateError(f"{tool} failed ({returncode}) in {cwd}:\n{stderr}{printed}")
     if silent and raw_stderr:
         raise GateError(f"{tool} wrote to stderr in {cwd}; it skips a file it cannot parse, so its count "
                         f"would be low:\n{stderr}")
@@ -202,7 +204,8 @@ class Measurer:
             quoted = str(hook).replace("\\", "\\\\").replace('"', '\\"')
             env = {**os.environ, "NODE_DEBUG": "precinct",
                    "NODE_OPTIONS": f'--require "{quoted}" {os.environ.get("NODE_OPTIONS", "")}'.strip()}
-            return run_tool("madge", cmd, cwd, ok_codes=(0, 1), env=env, unparsed=MADGE_UNPARSED,
+            # Without --circular, madge exits 1 only when it crashes.
+            return run_tool("madge", cmd, cwd, env=env, unparsed=MADGE_UNPARSED,
                             hooked=MADGE_HOOKED)
 
     def _vulture_cmd(self, metric: Metric, cwd: Path) -> list[str]:

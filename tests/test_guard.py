@@ -2,7 +2,7 @@
 
 import unittest
 
-from tests.helpers import FakeGitHub, RepoCase
+from tests.helpers import FakeGitHub, RepoCase, code_lines, git
 
 PIN_A = "a" * 40
 PIN_B = "b" * 40
@@ -94,6 +94,140 @@ class Guard(RepoCase):
 
         self.assertEqual(result.code, 0)
         self.assertEqual(result.out, "The gates did not loosen.\n")
+
+    def test_an_added_or_raised_ceiling_needs_ratchet_loosen(self):
+        self.adopted('[file_size.ceilings]\n"app/a.py" = 30000\n')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.ceilings]\n'
+                                       '"app/a.py" = 34000\n"app/b.py" = 52691\n')
+        self.commit()
+
+        refused = self.guard()
+        self.assertEqual(refused.code, 1)
+        self.assertIn("file limit raised: app/a.py 30,000 -> 34,000 bytes (ceiling)", refused.out)
+        self.assertIn("file limit raised: app/b.py 20,000 -> 52,691 bytes (ceiling)", refused.out)
+
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_lowered_or_removed_ceiling_passes(self):
+        self.adopted('[file_size.ceilings]\n"app/a.py" = 30000\n"app/b.py" = 40000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 28_000)
+            self.write_bytes("app/b.py", 38_000)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.ceilings]\n"app/a.py" = 29000\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
+    def test_a_ceiling_moved_to_a_renamed_path_needs_ratchet_loosen(self):
+        self.adopted('[file_size.ceilings]\n"app/old.py" = 34000\n')
+        with self.on_main():
+            self.write_bytes("app/old.py", 30_000)
+        self.remove("app/old.py")
+        self.write_bytes("app/new.py", 30_000)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.ceilings]\n"app/new.py" = 34000\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("file limit raised: app/new.py 20,000 -> 34,000 bytes (ceiling)", result.out)
+        self.assertIn("renamed onto a ceiling: app/old.py -> app/new.py", result.out)
+
+    def test_a_file_renamed_onto_a_ceiling_left_on_a_deleted_path_needs_ratchet_loosen(self):
+        self.adopted('[file_size.ceilings]\n"app/b.py" = 52000\n')
+        with self.on_main():
+            self.write("app/a.py", code_lines(400, "a"))
+        self.remove("app/a.py")
+        self.write("app/b.py", code_lines(400, "a") + code_lines(100, "more"))
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertEqual(result.out.splitlines()[1], "  renamed onto a ceiling: app/a.py -> app/b.py")
+
+    def test_a_case_only_rename_onto_a_ceiling_needs_ratchet_loosen(self):
+        self.adopted('[file_size.ceilings]\n"app/legacy.py" = 34000\n')
+        with self.on_main():
+            self.write_bytes("app/Legacy.py", 30_000)
+        git(self.repo, "mv", "app/Legacy.py", "app/legacy.py")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("renamed onto a ceiling: app/Legacy.py -> app/legacy.py", result.out)
+
+    def test_a_ceiling_swapped_for_a_smaller_allowance_needs_ratchet_loosen(self):
+        # The allowance lets the file cross the cap, which the ceiling never did.
+        self.adopted('[file_size.ceilings]\n"app/a.py" = 52000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 15_000)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.allowances]\n"app/a.py" = 37000\n')
+        self.write_bytes("app/a.py", 37_000)
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("file limit raised: app/a.py 20,000 -> 37,000 bytes (allowance)", result.out)
+
+    def test_a_ceiling_on_a_deleted_path_turned_into_an_allowance_needs_ratchet_loosen(self):
+        self.adopted('[file_size.ceilings]\n"app/gone.py" = 52000\n')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.allowances]\n"app/gone.py" = 37000\n')
+        self.write_bytes("app/gone.py", 37_000)
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("file limit raised: app/gone.py 20,000 -> 37,000 bytes (allowance)", result.out)
+
+    def test_an_allowance_added_beside_a_larger_ceiling_needs_ratchet_loosen(self):
+        self.adopted('[file_size.ceilings]\n"app/a.py" = 40000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 19_000)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.allowances]\n"app/a.py" = 30000\n\n'
+                                       '[file_size.ceilings]\n"app/a.py" = 40000\n')
+        self.write_bytes("app/a.py", 25_000)
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("file limit raised: app/a.py 20,000 -> 30,000 bytes (allowance)", result.out)
+
+    def test_a_ceiling_raised_beside_an_allowance_needs_ratchet_loosen(self):
+        self.adopted('[file_size.allowances]\n"app/a.py" = 30000\n\n[file_size.ceilings]\n"app/a.py" = 10000\n')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.allowances]\n"app/a.py" = 30000\n\n'
+                                       '[file_size.ceilings]\n"app/a.py" = 19000\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("file limit raised: app/a.py 10,000 -> 19,000 bytes (ceiling)", result.out)
+
+    def test_a_new_ceiling_is_measured_from_the_files_size_at_the_merge_base(self):
+        self.adopted()
+        with self.on_main():
+            self.write_bytes("app/big.py", 48_000)
+            self.write_bytes("app/split.py", 48_000)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.ceilings]\n'
+                                       '"app/big.py" = 52000\n"app/split.py" = 30000\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertEqual(result.out.splitlines()[:3], [
+            "This change loosens the gates:",
+            "  file limit raised: app/big.py 48,000 -> 52,000 bytes (ceiling)",
+            "",
+        ])
 
     def test_a_base_config_this_version_cannot_read_is_an_error_even_with_the_label(self):
         self.adopted("[size]\nblock = 1200\n")

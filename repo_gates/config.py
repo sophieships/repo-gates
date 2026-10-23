@@ -6,6 +6,7 @@
     notice_only = false    # true: report a block without failing (for a first week)
 
     [file_size.allowances]  # files judged to be one unit: path = bytes
+    [file_size.ceilings]    # files already over the cap: path = bytes
 
 A missing file or key takes the default above. Unknown keys are an error, so a typo
 cannot silently fall back to a default. The thresholds and the cap are the same in every
@@ -34,6 +35,7 @@ class Config:
     version: str | None = None
     notice_only: bool = False
     allowances: dict[str, int] = field(default_factory=dict)
+    ceilings: dict[str, int] = field(default_factory=dict)
 
 
 def load(rev: str | None) -> Config:
@@ -52,7 +54,7 @@ def parse(source: str, where: str = PATH) -> Config:
     file_size = _table(data, "file_size", where)
     _known(data, {"version", "size", "file_size"}, where)
     _known(size, {"notice_only"}, f"{where} [size]")
-    _known(file_size, {"allowances"}, f"{where} [file_size]")
+    _known(file_size, {"allowances", "ceilings"}, f"{where} [file_size]")
 
     version = data.get("version")
     if version is not None and not (isinstance(version, str) and SHA.match(version)):
@@ -60,7 +62,8 @@ def parse(source: str, where: str = PATH) -> Config:
     notice_only = size.get("notice_only", False)
     if not isinstance(notice_only, bool):
         raise GateError(f"{where}: size.notice_only must be true or false")
-    return Config(version=version, notice_only=notice_only, allowances=_allowances(file_size, where))
+    return Config(version=version, notice_only=notice_only, allowances=_byte_limits(file_size, "allowances", where),
+                  ceilings=_byte_limits(file_size, "ceilings", where))
 
 
 def _table(data: dict, key: str, where: str) -> dict:
@@ -76,9 +79,9 @@ def _known(table: dict, keys: set[str], where: str) -> None:
         raise UnknownKeyError(f"{where}: unknown key {', '.join(unknown)}; known: {', '.join(sorted(keys))}")
 
 
-def _allowances(file_size: dict, where: str) -> dict[str, int]:
-    allowances = _table(file_size, "allowances", f"{where} [file_size]")
-    for path, value in allowances.items():
+def _byte_limits(file_size: dict, key: str, where: str) -> dict[str, int]:
+    limits = _table(file_size, key, f"{where} [file_size]")
+    for path, value in limits.items():
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise GateError(f"{where} [file_size.allowances]: {path} must be a positive integer, got {value!r}")
-    return dict(allowances)
+            raise GateError(f"{where} [file_size.{key}]: {path} must be a positive integer, got {value!r}")
+    return dict(limits)

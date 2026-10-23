@@ -118,7 +118,7 @@ class ToolOutput(unittest.TestCase):
 
     def test_knip_counts_an_issue_type_it_has_not_seen(self):
         report = json.loads(KNIP_OUT)
-        report["issues"][0]["catalog"] = [{"name": "react"}]
+        report["issues"][0]["futureType"] = [{"name": "react"}]
 
         self.assertEqual(metrics.knip_findings(json.dumps(report)), 7)
 

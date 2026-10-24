@@ -674,6 +674,55 @@ class VultureWarnings(RepoCase):
         self.assertIn("app/c.py:1:", result.err)
 
 
+# Reports every top-level function except one whose decorator, on the line above, is
+# named in --ignore-decorators, as vulture 2.14 does for a decorator named exactly.
+DECORATOR_VULTURE = r"""import os, sys
+args = sys.argv[1:]
+ignored = args[args.index("--ignore-decorators") + 1].split(",") if "--ignore-decorators" in args else []
+found = 0
+for top in args[:args.index("--min-confidence")]:
+    for name in sorted(os.listdir(top)):
+        with open(os.path.join(top, name)) as f:
+            lines = f.read().splitlines()
+        for i, line in enumerate(lines):
+            if line.startswith("def ") and not (i and lines[i - 1].split("(")[0] in ignored):
+                print(f"{top}/{name}:{i + 1}: unused function (60% confidence)")
+                found += 1
+sys.exit(3 if found else 0)
+"""
+
+
+class VultureDecorators(RepoCase):
+    def test_a_function_under_an_ignored_decorator_is_not_a_finding(self):
+        self.write("app/cli.py", "@cli.command()\ndef seed():\n    pass\n\n\n@cli.group()\ndef db():\n    pass\n\n\n"
+                                 "def helper():\n    pass\n")
+        with tempfile.TemporaryDirectory() as site:
+            os.makedirs(os.path.join(site, "vulture"))
+            with open(os.path.join(site, "vulture", "__main__.py"), "w") as f:
+                f.write(DECORATOR_VULTURE)
+            for option, count in (("", 3), ('ignore_decorators = ["@cli.command"]\n', 2),
+                                  ('ignore_decorators = ["@cli.command", "@cli.group"]\n', 1)):
+                with self.subTest(option=option):
+                    self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\n[metrics.metric."dead"]\n'
+                                                   f'tool = "vulture"\npaths = ["app"]\n{option}')
+                    self.commit()
+                    with mock.patch.object(metrics, "PYTHON", (sys.executable,)), \
+                            mock.patch.dict(os.environ, {"PYTHONPATH": site}):
+                        result = self.cli("metrics", "measure")
+
+                    self.assertEqual(result.code, 0, result.err)
+                    self.assertEqual(json.loads(result.out)["metrics"], {"dead": count})
+
+    def test_ignore_decorators_given_as_one_string_is_a_config_error(self):
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\n[metrics.metric."dead"]\n'
+                                       'tool = "vulture"\npaths = ["app"]\nignore_decorators = "@cli.command"\n')
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("ignore_decorators must be a list of strings", result.err)
+
+
 # As precinct 12.3.2: a .js file it cannot parse is logged under NODE_DEBUG=precinct and
 # yields no imports; the detective of a .ts or .tsx file throws instead.
 FAKE_PRECINCT = r"""const fs = require("fs"), debug = require("util").debuglog("precinct");

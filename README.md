@@ -219,7 +219,7 @@ is a config error.
 | `tool` | Counts | Keys (required, then optional) |
 |---|---|---|
 | `grimp` | import cycles in a Python package, by `count` (below) | `package`, `count`; `cwd` |
-| `vulture` | findings | `paths`; `cwd`, `min_confidence` (60), `whitelist` |
+| `vulture` | findings | `paths`; `cwd`, `min_confidence` (60), `whitelist`, `ignore_decorators` (functions and classes under these decorators, such as `"@cli.command"`, are not findings) |
 | `jscpd` | duplicated tokens (strict mode, 50 tokens, 5 lines; files up to 100,000,000 lines or 10 GB) | `paths`, `format`; `cwd`, `ignore`, `percent` (a detail key for the percentage) |
 | `madge` | import cycles under a JavaScript or TypeScript `root`, by `count` (below) | `root`; `count` (`cycles`), `cwd`, `extensions` (`ts,tsx`), `ts_config` |
 | `knip` | unused files plus every issue entry in knip 5's or 6's JSON report, each enum or class member counted once; a row's `file` and `owners` are not issues | `cwd` |

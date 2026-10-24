@@ -214,6 +214,8 @@ class Measurer:
     def _vulture_cmd(self, metric: Metric, cwd: Path) -> list[str]:
         cmd = [*python("-m", "vulture"), *metric.options["paths"],
                "--min-confidence", str(metric.options.get("min_confidence", 60))]
+        if "ignore_decorators" in metric.options:
+            cmd += ["--ignore-decorators", ",".join(metric.options["ignore_decorators"])]
         whitelist = metric.options.get("whitelist")
         if whitelist and (cwd / whitelist).exists():
             cmd.append(str(cwd / whitelist))

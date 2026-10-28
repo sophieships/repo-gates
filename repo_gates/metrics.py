@@ -27,6 +27,8 @@ import os
 import re
 import subprocess
 import tempfile
+from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from . import file_size, gitio
@@ -496,6 +498,8 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
     direction to make a regression look like progress. Adding a metric or an ignore list
     is not loosening; changing or removing one is, and so is defining a metric the merge
     base's baseline already holds, because the definition sets the direction check uses.
+    Turning on an ignore list's removals_tighten, on a new list too, is loosening;
+    turning it off is not.
     A merge base without [metrics] has nothing to judge the first baseline by, so adding
     [metrics] is loosening. A config, baseline or ignore-list file that is not a regular
     file at head (a symlink, whose blob is its target's name) is loosening too: the metrics
@@ -518,10 +522,17 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
     for label, before, after in (("metric", old.metrics.metrics, new.metrics.metrics),
                                  ("ignore list", old.metrics.ignore_lists, new.metrics.ignore_lists)):
         for name in sorted(before):
-            if after.get(name) != before[name]:
-                found.append(f"{label} definition {'changed' if name in after else 'removed'}: {name}")
+            if name not in after:
+                found.append(f"{label} definition removed: {name}")
+            elif _definition(after[name]) != _definition(before[name]):
+                found.append(f"{label} definition changed: {name}")
+    for name, il in sorted(new.metrics.ignore_lists.items()):
+        was = old.metrics.ignore_lists.get(name)
+        if il.removals_tighten and not (was and was.removals_tighten):
+            found.append(f"ignore list {name}: removals_tighten turned on")
     for name, il in sorted(old.metrics.ignore_lists.items()):
-        found += _ignore_file_loosenings(name, il, merge_base, head)
+        now_il = new.metrics.ignore_lists.get(name)
+        found += _ignore_file_loosenings(name, il, bool(now_il and now_il.removals_tighten), merge_base, head)
     files = {new.metrics.baseline} | {il.options["file"] for il in new.metrics.ignore_lists.values()}
     for path in sorted(files | {il.options["file"] for il in old.metrics.ignore_lists.values()}):
         link = _link_at(head, path)
@@ -595,17 +606,46 @@ def _link_at(rev: str, path: str, directory: bool = False) -> str | None:
     return None
 
 
-def _ignore_file_loosenings(name: str, il: IgnoreList, merge_base: str, head: str) -> list[str]:
+def _definition(definition: Metric | IgnoreList) -> Metric | IgnoreList:
+    """The definition as the guard compares it: removals_tighten is judged on its own."""
+    return replace(definition, removals_tighten=False) if isinstance(definition, IgnoreList) else definition
+
+
+def _ignore_file_loosenings(name: str, il: IgnoreList, tighten_at_head: bool, merge_base: str,
+                            head: str) -> list[str]:
     """Any edit to an ignore list's file is loosening, deletions included. Deleting lines
     from a Python whitelist can turn the text that remains into live names, and a json or
-    pattern file holds rules beside its counted entries."""
+    pattern file holds rules beside its counted entries. A list whose removals_tighten is
+    on at the merge base and at head is the repo's statement that removing its entries
+    tightens it, so an edit that only removes entries passes."""
     path = il.options["file"]
     before, after = gitio.read_file(merge_base, path), gitio.read_file(head, path)
     if before == after:
         return []
     if after is None:
         return [f"ignore list {name}: {path} removed"]
-    return [f"ignore list {name}: {path} changed; any edit to an ignore list's file needs the label"]
+    if not (il.removals_tighten and tighten_at_head):
+        return [f"ignore list {name}: {path} changed; any edit to an ignore list's file needs the label"]
+    if before is not None and _only_removes_entries(il, before.decode(errors="replace"),
+                                                    after.decode(errors="replace")):
+        return []
+    return [f"ignore list {name}: {path} changed; only removing entries passes without the label"]
+
+
+def _only_removes_entries(il: IgnoreList, before: str, after: str) -> bool:
+    """True when after is before with some lines removed, each one a counted entry, and the
+    count falls by exactly the number of lines removed."""
+    old, new = before.splitlines(keepends=True), after.splitlines(keepends=True)
+    remaining = iter(old)
+    if not all(line in remaining for line in new):
+        return False
+    removed = list((Counter(old) - Counter(new)).elements())
+    if il.kind == "lines":
+        entries = all(line.strip() and not line.startswith("#") for line in removed)
+    else:
+        entries = all(re.search(il.options["pattern"], line, re.MULTILINE) for line in removed)
+    dropped = count_entries(il.kind, il.options, before) - count_entries(il.kind, il.options, after)
+    return entries and dropped == len(removed)
 
 
 def _baseline_at(rev: str, path: str) -> dict:

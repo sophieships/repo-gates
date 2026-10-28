@@ -467,6 +467,23 @@ no label. Changing or removing a metric's definition, moving a value away from i
 target, or any edit to an ignore list's file, deleting stale entries included, needs
 `ratchet-loosen`.
 
+An ignore list can opt out of that last rule with `removals_tighten = true` in its
+`[metrics.ignore_list.<name>]` table (`lines` and `pattern` kinds only). The guard then
+passes an edit to the list's file that only removes lines, each one a counted entry.
+Adding, changing or removing any other line, or removing the file, still needs the
+label. The flag is the repo's statement, set per list, because whether removing an entry
+tightens depends on what else the file holds:
+
+- `.importlinter` with `pattern = '^\s+\S+\s*->\s*\S+'` counts only `ignore_imports`
+  entries, and removing one makes its contract stricter. Safe to opt in.
+- `.dependency-cruiser.cjs` counts `pathNot`, which can sit on an `allowed` rule, where
+  removing it widens what is allowed. Must not opt in.
+- A vulture whitelist (`lines`) can turn the text that remains into live names when
+  lines are removed. Must not opt in.
+
+Turning the flag on needs `ratchet-loosen` once, and the pull request that turns it on is
+judged without it. Turning it off needs no label.
+
 fermplot moves to it in one pull request. It puts its metric set (backend
 `cwd = "backend"` and `package = "app"`, `node_bin = "frontend/node_modules/.bin"`, its
 four ignore lists as `lines`, `json` and `pattern` kinds) in `.repo-gates.toml` with

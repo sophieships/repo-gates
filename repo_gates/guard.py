@@ -21,7 +21,8 @@ Compares head with merge-base(base, head). Loosening is any of:
   from its `- ` line to the next line at the same indentation or less; blank and
   comment-only lines never end it;
 - a metrics baseline value moved away from its target or dropped, a split group changed
-  or dropped, an ignore list grown, any edit to an ignore list's file, a metric or
+  or dropped, an ignore list grown, any edit to an ignore list's file other than removing
+  entries from one that sets removals_tighten, removals_tighten turned on, a metric or
   ignore list changed or removed, the [metrics] table added, changed or removed, or a
   config, baseline or ignore-list file that is not a regular file at head, or a metric
   cwd or node_bin that is not a plain directory there, or a path added or changed since

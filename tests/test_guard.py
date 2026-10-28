@@ -576,13 +576,54 @@ class MetricsGuard(RepoCase):
                       "file needs the label", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
-    def removable_lists(self, flag_at_base: bool = True, flag_at_head: bool = True) -> None:
+    def removable_lists(self, flag_at_base: bool = True, flag_at_head: bool = True, importlinter=IMPORTLINTER,
+                        whitelist="# kept for the plugin API\n_.legacy_hook\n_.old_export\n") -> None:
         self.adopted_metrics()
         with self.on_main():
             self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{tightening(flag_at_base)}')
-            self.write(".importlinter", IMPORTLINTER)
-            self.write("vulture_whitelist.py", "# kept for the plugin API\n_.legacy_hook\n_.old_export\n")
+            self.write_raw(".importlinter", importlinter)
+            self.write_raw("vulture_whitelist.py", whitelist)
         self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{tightening(flag_at_head)}')
+
+    def write_raw(self, path: str, content: str | bytes) -> None:
+        with open(os.path.join(self.repo, path), "wb") as f:
+            f.write(content.encode() if isinstance(content, str) else content)
+
+    def test_removing_only_entries_from_crlf_lists_with_removals_tighten_passes(self):
+        crlf = IMPORTLINTER.replace("\n", "\r\n")
+        self.removable_lists(importlinter=crlf, whitelist="# kept\r\n_.legacy_hook\r\n_.old_export\r\n")
+        self.write_raw(".importlinter", crlf.replace("    app.cli -> app.db\r\n", ""))
+        self.write_raw("vulture_whitelist.py", "# kept\r\n_.old_export\r\n")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0, result.out)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
+    def test_changing_one_invalid_byte_to_another_with_removals_tighten_needs_ratchet_loosen(self):
+        self.removable_lists(whitelist=b"_.legacy_hook\n_.old_\xffexport\n")
+        self.write_raw("vulture_whitelist.py", b"_.legacy_hook\n_.old_\xfeexport\n")
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("vulture_whitelist.py changed; only removing entries passes without the label", refused.out)
+
+    def test_removing_a_form_feed_joined_segment_from_a_line_with_removals_tighten_needs_ratchet_loosen(self):
+        # Before, the file has two import-linter lines; after, one line that joins the
+        # first entry with the third.
+        head = "[importlinter:contract:web]\nforbidden_modules =\n    app.db\nignore_imports =\n"
+        self.removable_lists(importlinter=head + "    app.cli -> app.db\x0c    app.jobs -> app.db\n"
+                                                 "    app.web -> app.db\n")
+        self.write_raw(".importlinter", head + "    app.cli -> app.db\x0c    app.web -> app.db\n")
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn(".importlinter changed; only removing entries passes without the label", refused.out)
 
     def test_removing_only_entries_from_a_list_with_removals_tighten_passes(self):
         self.removable_lists()

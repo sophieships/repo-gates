@@ -626,26 +626,35 @@ def _ignore_file_loosenings(name: str, il: IgnoreList, tighten_at_head: bool, me
         return [f"ignore list {name}: {path} removed"]
     if not (il.removals_tighten and tighten_at_head):
         return [f"ignore list {name}: {path} changed; any edit to an ignore list's file needs the label"]
-    if before is not None and _only_removes_entries(il, before.decode(errors="replace"),
-                                                    after.decode(errors="replace")):
+    if before is not None and _only_removes_entries(il, before, after):
         return []
     return [f"ignore list {name}: {path} changed; only removing entries passes without the label"]
 
 
-def _only_removes_entries(il: IgnoreList, before: str, after: str) -> bool:
-    """True when after is before with some lines removed, each one a counted entry, and the
-    count falls by exactly the number of lines removed."""
-    old, new = before.splitlines(keepends=True), after.splitlines(keepends=True)
+def _only_removes_entries(il: IgnoreList, before: bytes, after: bytes) -> bool:
+    """True when after is before with at least one line removed, each one a counted entry,
+    and the count falls by exactly the number of lines removed. Lines end at b"\n" only, as
+    configparser and Python source do, and are compared as bytes."""
+    old, new = _lines(before), _lines(after)
     remaining = iter(old)
     if not all(line in remaining for line in new):
         return False
     removed = list((Counter(old) - Counter(new)).elements())
+    try:
+        texts = [line.decode() for line in removed]
+        dropped = (count_entries(il.kind, il.options, before.decode())
+                   - count_entries(il.kind, il.options, after.decode()))
+    except UnicodeDecodeError:
+        return False
     if il.kind == "lines":
-        entries = all(line.strip() and not line.startswith("#") for line in removed)
+        entries = all(text.strip() and not text.startswith("#") for text in texts)
     else:
-        entries = all(re.search(il.options["pattern"], line, re.MULTILINE) for line in removed)
-    dropped = count_entries(il.kind, il.options, before) - count_entries(il.kind, il.options, after)
-    return entries and dropped == len(removed)
+        entries = all(re.search(il.options["pattern"], text, re.MULTILINE) for text in texts)
+    return bool(removed) and entries and dropped == len(removed)
+
+
+def _lines(data: bytes) -> list[bytes]:
+    return [line for line in re.split(rb"(?<=\n)", data) if line]
 
 
 def _baseline_at(rev: str, path: str) -> dict:

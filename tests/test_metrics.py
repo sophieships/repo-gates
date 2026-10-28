@@ -526,10 +526,14 @@ with open(os.path.join(opt("--output", "."), "jscpd-report.json"), "w") as f:
         self.assertEqual(result.code, 0, result.err)
         self.assertEqual(json.loads(result.out)["metrics"]["web.clone_tokens"], 598)
 
-    def test_an_ignore_list_with_a_bad_kind_or_pattern_is_a_config_error(self):
+    def test_an_ignore_list_with_a_bad_kind_pattern_or_removals_tighten_is_a_config_error(self):
         for table, message in (('kind = "pattern"\nfile = "f"\npattern = "(app"\n',
                                 "pattern is not a valid regular expression"),
-                               ('kind = ["lines"]\nfile = "f"\n', "kind must be one of lines, json, pattern")):
+                               ('kind = ["lines"]\nfile = "f"\n', "kind must be one of lines, json, pattern"),
+                               ('kind = "lines"\nfile = "f"\nremovals_tighten = "yes"\n',
+                                "removals_tighten must be true or false"),
+                               ('kind = "json"\nfile = "f"\nkeys = ["ignore"]\nremovals_tighten = true\n',
+                                "removals_tighten applies to lines and pattern lists")):
             with self.subTest(table=table):
                 self.write(".repo-gates.toml", f'[metrics]\nbaseline = "b.json"\n[metrics.ignore_list.x]\n{table}')
 

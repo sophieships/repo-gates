@@ -19,6 +19,7 @@
 
     [metrics.ignore_list.knip_ignores]         # one table per ignore list
     kind = "json"           # lines, json or pattern, with that kind's keys (IGNORE_KINDS)
+    removals_tighten = false  # lines or pattern; true: removing only entries needs no label
 
 A missing file or key takes the default above. Unknown keys are an error, so a typo
 cannot silently fall back to a default. The thresholds and the cap are the same in every
@@ -75,6 +76,7 @@ class Metric:
 class IgnoreList:
     kind: str
     options: dict = field(default_factory=dict)
+    removals_tighten: bool = False
 
 
 @dataclass(frozen=True)
@@ -208,14 +210,20 @@ def _metrics(data: dict, where: str) -> Metrics | None:
     for name, spec in _table(table, "ignore_list", where).items():
         at = f'{file} [metrics.ignore_list."{name}"]'
         kind = _kind(spec, "kind", IGNORE_KINDS, at)
-        options = _options(spec, IGNORE_KINDS[kind], {"kind"}, at)
+        options = _options(spec, IGNORE_KINDS[kind], {"kind", "removals_tighten"}, at)
+        removals_tighten = spec.get("removals_tighten", False)
+        if not isinstance(removals_tighten, bool):
+            raise GateError(f"{at}: removals_tighten must be true or false")
+        if removals_tighten and kind == "json":
+            raise GateError(f"{at}: removals_tighten applies to lines and pattern lists; removing an entry "
+                            "from a json list also edits the lines around it")
         if kind == "pattern":
             try:
                 re.compile(options["pattern"])
             except re.error as exc:
                 raise GateError(f"{at}: pattern is not a valid regular expression: {exc}") from exc
         _repo_path(options["file"], "file", at)
-        ignore_lists[name] = IgnoreList(kind=kind, options=options)
+        ignore_lists[name] = IgnoreList(kind=kind, options=options, removals_tighten=removals_tighten)
     return Metrics(baseline=baseline, node_bin=node_bin, metrics=metrics, ignore_lists=ignore_lists)
 
 

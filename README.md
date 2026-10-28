@@ -274,11 +274,15 @@ uses. A pull request that adds `[metrics]` needs the label, so Sophie reviews ea
 repo's first baseline. Deleting lines from a Python whitelist can turn the text that
 remains into live names, and a `json` or `pattern` file holds rules beside its counted
 entries, such as a scoping key or a forbidden module, so the guard treats every edit to
-an ignore list's file as loosening. `.repo-gates.toml`, the baseline and each ignore
-list must be regular files: the guard reads the blob git stores, which for a symlink is
-its target's name, so it refuses a config, baseline or ignore-list path that is not a
-regular file at head, or that lies behind a symlinked directory or a submodule, without
-the label, and the `metrics` commands refuse to read one through a symlink or one that
+an ignore list's file as loosening. A `lines` or `pattern` list that sets
+`removals_tighten = true` states that removing its entries tightens it: while the flag is
+on at the merge base and at head, an edit that only removes lines, each a counted entry
+(for `pattern`, a line the pattern matches), with the count falling by one per line,
+passes. Turning the flag on, on a new list too, is loosening; turning it off is not.
+`.repo-gates.toml`, the baseline and each ignore list must be regular files: the guard
+reads the blob git stores, which for a symlink is its target's name, so it refuses a
+config, baseline or ignore-list path that is not a regular file at head, or that lies
+behind a symlinked directory or a submodule, without the label, and the `metrics` commands refuse to read one through a symlink or one that
 is not a regular file (exit 2).
 The guard likewise refuses a metric's `cwd` or `node_bin` that is not a plain directory
 at head or lies behind a symlink or a submodule; one absent from the tree, such as an

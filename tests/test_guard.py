@@ -447,6 +447,17 @@ def baseline(over_cap: int = 186, mutation: float = 0.72, knip: int = 2, **extra
                        "ignore_lists": {"knip_ignores": knip}, **extra}, indent=1) + "\n"
 
 
+IMPORTLINTER = ("[importlinter:contract:web]\nforbidden_modules =\n    app.db\n    app.web\n"
+                "ignore_imports =\n    app.cli -> app.db\n    app.jobs -> app.db\n")
+
+
+def tightening(on: bool) -> str:
+    config = METRICS
+    for file in ("vulture_whitelist.py", ".importlinter") if on else ():
+        config = config.replace(f'file = "{file}"\n', f'file = "{file}"\nremovals_tighten = true\n')
+    return config
+
+
 class MetricsGuard(RepoCase):
     guard = Guard.guard
 
@@ -564,6 +575,101 @@ class MetricsGuard(RepoCase):
         self.assertIn("ignore list layer_exceptions: .importlinter changed; any edit to an ignore list's "
                       "file needs the label", refused.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def removable_lists(self, flag_at_base: bool = True, flag_at_head: bool = True) -> None:
+        self.adopted_metrics()
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{tightening(flag_at_base)}')
+            self.write(".importlinter", IMPORTLINTER)
+            self.write("vulture_whitelist.py", "# kept for the plugin API\n_.legacy_hook\n_.old_export\n")
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{tightening(flag_at_head)}')
+
+    def test_removing_only_entries_from_a_list_with_removals_tighten_passes(self):
+        self.removable_lists()
+        self.write(".importlinter", IMPORTLINTER.replace("    app.cli -> app.db\n", ""))
+        self.write("vulture_whitelist.py", "# kept for the plugin API\n_.old_export\n")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0, result.out)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
+    def test_an_edit_beyond_removing_entries_with_removals_tighten_needs_ratchet_loosen(self):
+        self.removable_lists()
+        for path, content in ((".importlinter", IMPORTLINTER + "    app.web -> app.db\n"),
+                              (".importlinter", IMPORTLINTER.replace("    app.web\n", "")),
+                              (".importlinter", IMPORTLINTER.replace("app.cli -> app.db", "app.cli -> app.web")),
+                              ("vulture_whitelist.py", "_.legacy_hook\n_.old_export\n")):
+            with self.subTest(path=path, content=content):
+                self.write(".importlinter", IMPORTLINTER)
+                self.write("vulture_whitelist.py", "# kept for the plugin API\n_.legacy_hook\n_.old_export\n")
+                self.write(path, content)
+                self.commit()
+
+                refused = self.guard()
+
+                self.assertEqual(refused.code, 1)
+                self.assertIn(f"{path} changed; only removing entries passes without the label", refused.out)
+                self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_removing_only_entries_without_removals_tighten_needs_ratchet_loosen(self):
+        self.removable_lists(flag_at_base=False, flag_at_head=False)
+        self.write(".importlinter", IMPORTLINTER.replace("    app.cli -> app.db\n", ""))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list layer_exceptions: .importlinter changed; any edit to an ignore list's "
+                      "file needs the label", refused.out)
+
+    def test_turning_removals_tighten_on_needs_ratchet_loosen_and_its_removals_are_judged_without_it(self):
+        self.removable_lists(flag_at_base=False)
+        self.write(".importlinter", IMPORTLINTER.replace("    app.cli -> app.db\n", ""))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        for line in ("ignore list layer_exceptions: removals_tighten turned on",
+                     "ignore list vulture_whitelist: removals_tighten turned on",
+                     "ignore list layer_exceptions: .importlinter changed; any edit to an ignore list's file "
+                     "needs the label"):
+            self.assertIn(line, refused.out)
+        self.assertNotIn("definition changed", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_new_ignore_list_with_removals_tighten_needs_ratchet_loosen(self):
+        self.adopted_metrics()
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}\n[metrics.ignore_list.web_layers]\n'
+                                       'kind = "lines"\nfile = "web-layers.txt"\nremovals_tighten = true\n')
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list web_layers: removals_tighten turned on", refused.out)
+
+    def test_turning_removals_tighten_off_passes(self):
+        self.removable_lists(flag_at_head=False)
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0, result.out)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
+    def test_removing_entries_while_turning_removals_tighten_off_needs_ratchet_loosen(self):
+        self.removable_lists(flag_at_head=False)
+        self.write(".importlinter", IMPORTLINTER.replace("    app.cli -> app.db\n", ""))
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("ignore list layer_exceptions: .importlinter changed; any edit to an ignore list's "
+                      "file needs the label", refused.out)
 
     def test_defining_a_baselined_metric_needs_ratchet_loosen(self):
         # Without a base definition the key is judged lower-is-better; a new definition

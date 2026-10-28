@@ -278,7 +278,10 @@ an ignore list's file as loosening. A `lines` or `pattern` list that sets
 `removals_tighten = true` states that removing its entries tightens it: while the flag is
 on at the merge base and at head, an edit that only removes lines (split at `\n` only and
 compared as bytes), each a counted entry in valid UTF-8 (for `pattern`, a line the
-pattern matches), with the count falling by one per line, passes. Turning the flag on, on a new list too, is loosening; turning it off is not.
+pattern matches), with the count falling by one per line, passes. A file that holds a bare
+`\r`, `\v`, `\f`, `\x1c`-`\x1e`, `\x85`, U+2028 or U+2029, which a reader may take for
+a line break, never passes this way. Turning the flag on, on a new list too, is
+loosening; turning it off is not.
 `.repo-gates.toml`, the baseline and each ignore list must be regular files: the guard
 reads the blob git stores, which for a symlink is its target's name, so it refuses a
 config, baseline or ignore-list path that is not a regular file at head, or that lies

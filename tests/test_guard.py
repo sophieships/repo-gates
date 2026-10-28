@@ -611,6 +611,27 @@ class MetricsGuard(RepoCase):
         self.assertEqual(refused.code, 1)
         self.assertIn("vulture_whitelist.py changed; only removing entries passes without the label", refused.out)
 
+    def test_removing_an_entry_that_shares_a_bare_cr_line_with_a_rule_needs_ratchet_loosen(self):
+        # Python and configparser end a line at the bare \r, so this also removes a rule.
+        self.removable_lists(importlinter=IMPORTLINTER + "    a -> b\rforbidden_modules = x\n")
+        self.write_raw(".importlinter", IMPORTLINTER)
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn(".importlinter changed; only removing entries passes without the label", refused.out)
+
+    def test_removing_entries_from_a_file_with_an_untouched_bare_cr_line_needs_ratchet_loosen(self):
+        self.removable_lists(importlinter=IMPORTLINTER + "[note]\rkept\n")
+        self.write_raw(".importlinter", IMPORTLINTER.replace("    app.cli -> app.db\n", "") + "[note]\rkept\n")
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn(".importlinter changed; only removing entries passes without the label", refused.out)
+
     def test_removing_a_form_feed_joined_segment_from_a_line_with_removals_tighten_needs_ratchet_loosen(self):
         # Before, the file has two import-linter lines; after, one line that joins the
         # first entry with the third.

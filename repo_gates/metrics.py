@@ -38,6 +38,8 @@ from .gitio import GateError
 
 PYTHON = ("uv", "run", "--quiet", "--no-sync", "python")
 COUPLING_COMMITS = 400
+BYTE_BREAK = re.compile(rb"[\v\f\x1c-\x1e]|\r(?!\n)")
+TEXT_BREAK = re.compile("[\x85\u2028\u2029]")
 
 # The package's import graph, module -> the modules it imports, as JSON; repo-gates counts
 # its cycles. It runs under -P, so the repository is not on sys.path while grimp loads; the
@@ -632,20 +634,25 @@ def _ignore_file_loosenings(name: str, il: IgnoreList, tighten_at_head: bool, me
 
 
 def _only_removes_entries(il: IgnoreList, before: bytes, after: bytes) -> bool:
-    """True when after is before with at least one line removed, each one a counted entry,
-    and the count falls by exactly the number of lines removed. Lines end at b"\n" only, as
-    configparser and Python source do, and are compared as bytes."""
+    r"""True when after is before with at least one line removed, each one a counted entry,
+    and the count falls by exactly the number of lines removed. Lines end at b"\n" and are
+    compared as bytes. A file that holds any other character a reader may take for a line
+    break (a bare \r, \v, \f, \x1c-\x1e, \x85, U+2028, U+2029) is refused, because one
+    such line can hold an entry and a rule."""
+    if BYTE_BREAK.search(before) or BYTE_BREAK.search(after):
+        return False
     old, new = _lines(before), _lines(after)
     remaining = iter(old)
     if not all(line in remaining for line in new):
         return False
     removed = list((Counter(old) - Counter(new)).elements())
     try:
-        texts = [line.decode() for line in removed]
-        dropped = (count_entries(il.kind, il.options, before.decode())
-                   - count_entries(il.kind, il.options, after.decode()))
+        texts, before_text, after_text = [line.decode() for line in removed], before.decode(), after.decode()
     except UnicodeDecodeError:
         return False
+    if TEXT_BREAK.search(before_text) or TEXT_BREAK.search(after_text):
+        return False
+    dropped = count_entries(il.kind, il.options, before_text) - count_entries(il.kind, il.options, after_text)
     if il.kind == "lines":
         entries = all(text.strip() and not text.startswith("#") for text in texts)
     else:

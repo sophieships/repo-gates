@@ -1,5 +1,6 @@
 """repo-gates file-size, ported from fermplot's check_file_size.py tests (main and PR #1332)."""
 
+import os
 import unittest
 
 from tests.helpers import RepoCase, git
@@ -76,6 +77,19 @@ class FileSize(RepoCase):
 
         self.assertEqual(result.code, 1)
         self.assertIn("src/rows.py: 60,000 bytes, 1 lines (new file)", result.out)
+
+    def test_a_symlink_replaced_by_a_file_over_the_cap_is_held_to_the_symlinks_size(self):
+        with self.on_main():
+            os.makedirs(os.path.join(self.repo, "app"))
+            os.symlink("real.py", os.path.join(self.repo, "app/big.py"))
+        self.remove("app/big.py")
+        self.write_bytes("app/big.py", 30_000)
+        self.commit()
+
+        result = self.cap()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("app/big.py: 30,000 bytes, 1 lines (was 7 bytes)", result.out)
 
     def test_an_over_cap_file_grows_up_to_its_allowance_and_no_further(self):
         with self.on_main():

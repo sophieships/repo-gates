@@ -77,14 +77,108 @@ class Guard(RepoCase):
     def test_deleting_the_allowance_of_a_file_over_the_cap_is_refused(self):
         # Without its allowance an over-cap file is held only to its old size, which is looser.
         self.adopted('[file_size.allowances]\n"app/a.py" = 25000\n')
-        self.write("app/a.py", "x" * 25_500)
+        with self.on_main():
+            self.write("app/a.py", "x" * 25_500)
         self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
         self.commit()
 
         result = self.guard()
 
         self.assertEqual(result.code, 1)
-        self.assertIn("file limit removed: app/a.py is 25,500 bytes, over the cap", result.out)
+        self.assertIn("file limit loosened: app/a.py 25,000 -> 25,500 bytes", result.out)
+
+    def test_renaming_a_file_over_its_allowance_and_deleting_the_allowance_is_refused(self):
+        self.adopted('[file_size.allowances]\n"app/a.py" = 25000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 25_500)
+        git(self.repo, "mv", "app/a.py", "app/b.py")
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertEqual(result.out.splitlines()[1], "  file limit loosened: app/a.py -> app/b.py 25,000 -> 25,500 bytes")
+
+    def test_renaming_a_file_over_its_allowance_and_leaving_the_allowance_behind_is_refused(self):
+        self.adopted('[file_size.allowances]\n"app/a.py" = 25000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 25_500)
+        git(self.repo, "mv", "app/a.py", "app/b.py")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertEqual(result.out.splitlines()[1], "  file limit loosened: app/a.py -> app/b.py 25,000 -> 25,500 bytes")
+
+    def test_deleting_an_allowance_above_an_over_cap_files_size_passes(self):
+        # Without the allowance the 22,000-byte file may not grow at all, which is tighter.
+        self.adopted('[file_size.allowances]\n"app/a.py" = 30000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 22_000)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
+    def test_removing_an_allowance_that_leaves_a_higher_ceiling_is_refused(self):
+        # The 24,000-byte file is under its 25,000 allowance, but without it the
+        # 30,000 ceiling applies.
+        self.adopted('[file_size.allowances]\n"app/a.py" = 25000\n[file_size.ceilings]\n"app/a.py" = 30000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 24_000)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.ceilings]\n"app/a.py" = 30000\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertEqual(result.out.splitlines()[1], "  file limit loosened: app/a.py 25,000 -> 30,000 bytes")
+
+    def test_renaming_onto_a_path_with_a_higher_allowance_is_refused(self):
+        self.adopted('[file_size.allowances]\n"app/a.py" = 25000\n"app/b.py" = 30000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 24_000)
+        git(self.repo, "mv", "app/a.py", "app/b.py")
+        self.write_bytes("app/b.py", 27_000)
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertEqual(result.out.splitlines()[1], "  file limit loosened: app/a.py -> app/b.py 25,000 -> 30,000 bytes")
+
+    def test_renaming_a_file_inside_the_cap_onto_an_allowance_is_refused_despite_its_ceiling(self):
+        # A ceiling never lets a file cross the cap, so the 19,000-byte file's limit
+        # was 20,000, not its 30,000 ceiling.
+        self.adopted('[file_size.allowances]\n"app/b.py" = 25000\n[file_size.ceilings]\n"app/a.py" = 30000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 19_000)
+        git(self.repo, "mv", "app/a.py", "app/b.py")
+        self.write_bytes("app/b.py", 24_000)
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("  file limit loosened: app/a.py -> app/b.py 20,000 -> 25,000 bytes", result.out.splitlines())
+
+    def test_shrinking_inside_the_cap_and_removing_the_allowance_passes_despite_a_ceiling(self):
+        self.adopted('[file_size.allowances]\n"app/a.py" = 25000\n[file_size.ceilings]\n"app/a.py" = 30000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 25_500)
+        self.write_bytes("app/a.py", 19_000)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.ceilings]\n"app/a.py" = 30000\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
 
     def test_deleting_the_allowance_of_a_file_under_the_cap_passes(self):
         self.adopted('[file_size.allowances]\n"app/a.py" = 25000\n')
@@ -393,6 +487,19 @@ class Guard(RepoCase):
         self.assertEqual(result.code, 1)
         self.assertIn("path class changed: app/a.py production -> generated", result.out)
         self.assertIn("left the file-size cap: app/a.py", result.out)
+
+    def test_a_governed_file_renamed_onto_a_path_an_existing_rule_exempts_is_refused(self):
+        with self.on_main():
+            self.write(".gitattributes", "*.csv -size-cap\n")
+            self.write("app/a.py", code_lines(800, "a"))
+        self.remove("app/a.py")
+        self.write("app/a.csv", code_lines(800, "a") + code_lines(80, "more"))
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertEqual(result.out.splitlines()[1], "  renamed out of the file-size cap: app/a.py -> app/a.csv")
 
     def test_putting_a_path_back_in_production_passes(self):
         with self.on_main():

@@ -167,9 +167,9 @@ unless the pull request has the `ratchet-loosen` label, when the change:
   both as an added ceiling and as the rename;
 - removes a file's allowance, or renames a file, so that the file may grow larger under
   `head`'s limit for its new path than under the merge base's limit for its old path.
-  A file's limit is its allowance (counted at most 37,000 bytes), else the larger of
-  its ceiling and the size it is held to (the smaller of its sizes at the merge base
-  and `head`), and never below the cap. Deleting the 25,000 allowance of a 25,500-byte
+  A file's limit is its allowance (counted at most 37,000 bytes), else the cap when the
+  file is held inside it, else the larger of its ceiling and the size it is held to
+  (the smaller of its sizes at the merge base and `head`). Deleting the 25,000 allowance of a 25,500-byte
   file counts, and so does renaming that file with the allowance deleted or left under
   the old path, deleting an allowance that leaves a higher ceiling, or renaming a file
   onto a path with a higher allowance. Deleting the 30,000-byte allowance of a

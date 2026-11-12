@@ -152,6 +152,34 @@ class Guard(RepoCase):
         self.assertEqual(result.code, 1)
         self.assertEqual(result.out.splitlines()[1], "  file limit loosened: app/a.py -> app/b.py 25,000 -> 30,000 bytes")
 
+    def test_renaming_a_file_inside_the_cap_onto_an_allowance_is_refused_despite_its_ceiling(self):
+        # A ceiling never lets a file cross the cap, so the 19,000-byte file's limit
+        # was 20,000, not its 30,000 ceiling.
+        self.adopted('[file_size.allowances]\n"app/b.py" = 25000\n[file_size.ceilings]\n"app/a.py" = 30000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 19_000)
+        git(self.repo, "mv", "app/a.py", "app/b.py")
+        self.write_bytes("app/b.py", 24_000)
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("  file limit loosened: app/a.py -> app/b.py 20,000 -> 25,000 bytes", result.out.splitlines())
+
+    def test_shrinking_inside_the_cap_and_removing_the_allowance_passes_despite_a_ceiling(self):
+        self.adopted('[file_size.allowances]\n"app/a.py" = 25000\n[file_size.ceilings]\n"app/a.py" = 30000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 25_500)
+        self.write_bytes("app/a.py", 19_000)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[file_size.ceilings]\n"app/a.py" = 30000\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
     def test_deleting_the_allowance_of_a_file_under_the_cap_passes(self):
         self.adopted('[file_size.allowances]\n"app/a.py" = 25000\n')
         self.write("app/a.py", "x" * 19_000)

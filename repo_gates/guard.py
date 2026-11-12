@@ -10,9 +10,9 @@ Compares head with merge-base(base, head). Loosening is any of:
 - a file renamed onto a path that has a ceiling, new or old;
 - a file whose allowance was removed, or a renamed file, that may grow larger under
   head's limit for its head path than under the merge base's limit for its old path.
-  A limit is the allowance (counted at most ALLOWANCE_MAX), else the larger of the
-  ceiling and the size the file is held to (the smaller of its sizes at the merge base
-  and at head), and never below the cap. This catches a removed allowance that leaves
+  A limit is the allowance (counted at most ALLOWANCE_MAX), else the cap when the
+  file is held inside it, else the larger of the ceiling and the size the file is held
+  to (the smaller of its sizes at the merge base and at head). This catches a removed allowance that leaves
   a higher ceiling or a size over the old allowance, and a rename onto a path with a
   higher allowance;
 - a file at head that is production, or inside the file-size cap, under the merge
@@ -232,11 +232,14 @@ def pin_errors(new: Config, steps: list[tuple[str, str, str]]) -> list[str]:
 
 def _limit(config: Config, path: str, held: int) -> int:
     """Bytes a file at path may reach under config: its allowance (counted at most
-    ALLOWANCE_MAX), else the larger of its ceiling and the size it is held to; never
-    below the cap."""
+    ALLOWANCE_MAX), else the cap for a file held inside it, else the larger of its
+    ceiling and the size it is held to. As in file_size.failures, a ceiling never lets
+    a file cross the cap."""
     if path in config.allowances:
         return max(min(config.allowances[path], file_size.ALLOWANCE_MAX), file_size.CAP)
-    return max(config.ceilings.get(path, 0), held, file_size.CAP)
+    if held <= file_size.CAP:
+        return file_size.CAP
+    return max(config.ceilings.get(path, 0), held)
 
 
 def loosenings(old: Config, new: Config, merge_base: str, head: str,

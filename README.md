@@ -170,6 +170,8 @@ unless the pull request has the `ratchet-loosen` label, when the change:
 - takes a file out of production or out of the file-size cap: every file at `head` is
   classified under the merge base's `.gitattributes` and under `head`'s, so adding,
   deleting or reordering a rule counts;
+- renames a file inside the file-size cap onto a path that `head`'s attributes skip,
+  such as `a.py` to `a.csv` under an existing `*.csv -size-cap` rule;
 - adds a `.gitattributes` rule (in any directory) that sets `size-class` other than
   `production`, `binary`, `-diff`, `linguist-generated`, `linguist-vendored` or
   `-size-cap`, directly or through an `[attr]` macro, even before any file matches it;

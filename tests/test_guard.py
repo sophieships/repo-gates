@@ -394,6 +394,19 @@ class Guard(RepoCase):
         self.assertIn("path class changed: app/a.py production -> generated", result.out)
         self.assertIn("left the file-size cap: app/a.py", result.out)
 
+    def test_a_governed_file_renamed_onto_a_path_an_existing_rule_exempts_is_refused(self):
+        with self.on_main():
+            self.write(".gitattributes", "*.csv -size-cap\n")
+            self.write("app/a.py", code_lines(800, "a"))
+        self.remove("app/a.py")
+        self.write("app/a.csv", code_lines(800, "a") + code_lines(80, "more"))
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertEqual(result.out.splitlines()[1], "  renamed out of the file-size cap: app/a.py -> app/a.csv")
+
     def test_putting_a_path_back_in_production_passes(self):
         with self.on_main():
             self.write("docs/site/build.py", "print('build')\n")

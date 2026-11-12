@@ -11,6 +11,8 @@ Compares head with merge-base(base, head). Loosening is any of:
 - an allowance removed from a file over the cap;
 - a file at head that is production, or inside the file-size cap, under the merge
   base's attributes and is not under head's (a rule added, removed or reordered);
+- a file inside the file-size cap at the merge base renamed onto a path head's
+  attributes skip;
 - a .gitattributes rule added that sets size-class (other than production), binary,
   -diff, linguist-generated, linguist-vendored or -size-cap, directly or through an
   [attr] macro, which also catches a rule written before the files it will cover;
@@ -142,9 +144,11 @@ def attribute_rules(rev: str) -> set[str]:
     return {f"{path}: {pattern} {' '.join(fields)}" for path, pattern, fields in rules if loosens(fields)}
 
 
-def path_class_changes(merge_base: str, head: str) -> list[str]:
+def path_class_changes(merge_base: str, head: str, renames: list[tuple[str, str]]) -> list[str]:
     """Classify every file at head under merge_base's attributes and under head's, and
-    return each one that left production or left the file-size cap."""
+    return each one that left production or left the file-size cap. Each (path, source)
+    rename is also judged by its source under merge_base's attributes, because a path
+    exempt under both would hide a governed file moved onto it."""
     paths = gitio.list_files(head)
     old_attrs, new_attrs = gitio.attributes(paths, merge_base), gitio.attributes(paths, head)
     found = []
@@ -155,6 +159,10 @@ def path_class_changes(merge_base: str, head: str) -> list[str]:
             found.append(f"path class changed: {path} {old_class} -> {new_class}")
         if not file_size.is_skipped(old) and file_size.is_skipped(new):
             found.append(f"left the file-size cap: {path}")
+    source_attrs = gitio.attributes([source for _, source in renames], merge_base)
+    for path, source in renames:
+        if not file_size.is_skipped(source_attrs.get(source, {})) and file_size.is_skipped(new_attrs.get(path, {})):
+            found.append(f"renamed out of the file-size cap: {source} -> {path}")
     return found
 
 
@@ -219,9 +227,8 @@ def pin_errors(new: Config, steps: list[tuple[str, str, str]]) -> list[str]:
 def loosenings(old: Config, new: Config, merge_base: str, head: str,
                old_steps: list, new_steps: list) -> list[str]:
     found = config_loosenings(old, new, merge_base)
-    found += [f"renamed onto a ceiling: {source} -> {path}"
-              for path, source in file_size.changed_paths(merge_base, head)
-              if source != path and path in new.ceilings]
+    renames = [(path, source) for path, source in file_size.changed_paths(merge_base, head) if source != path]
+    found += [f"renamed onto a ceiling: {source} -> {path}" for path, source in renames if path in new.ceilings]
     # Without an allowance, an over-cap file is held only to its old size, which is
     # looser. A ceiling never forces a shrink, so removing one never loosens.
     for path in sorted(old.allowances.keys() - new.allowances.keys()):
@@ -229,7 +236,7 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str,
         if size is not None and size > file_size.CAP:
             found.append(f"file limit removed: {path} is {size:,} bytes, over the cap")
     found += [f".gitattributes rule added: {rule}" for rule in sorted(attribute_rules(head) - attribute_rules(merge_base))]
-    found += path_class_changes(merge_base, head)
+    found += path_class_changes(merge_base, head, renames)
     if new.version != old.version:
         found.append(f"repo-gates version changed: {old.version} -> {new.version}")
     old_refs, new_refs = sorted({r for _, r, _ in old_steps}), sorted({r for _, r, _ in new_steps})

@@ -61,8 +61,9 @@ the pull request until Sophie applies the ratchet-loosen label."""
 
 
 def changed_paths(before: str, after: str | None) -> list[tuple[str, str]]:
-    """Return (path, path before the change) for each added, modified or renamed file."""
-    args = ["diff", "--no-ext-diff", "--no-relative", "--name-status", "-z", "-M", "--diff-filter=AMR", before]
+    """Return (path, path before the change) for each added, modified, renamed or
+    type-changed file (a symlink replaced by a regular file, for example)."""
+    args = ["diff", "--no-ext-diff", "--no-relative", "--name-status", "-z", "-M", "--diff-filter=AMRT", before]
     if after is None:
         args.insert(1, "--cached")
     else:

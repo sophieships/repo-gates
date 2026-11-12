@@ -84,7 +84,45 @@ class Guard(RepoCase):
         result = self.guard()
 
         self.assertEqual(result.code, 1)
-        self.assertIn("file limit removed: app/a.py is 25,500 bytes, over the cap", result.out)
+        self.assertIn("file limit removed: app/a.py is 25,500 bytes, over 25,000", result.out)
+
+    def test_renaming_a_file_over_its_allowance_and_deleting_the_allowance_is_refused(self):
+        self.adopted('[file_size.allowances]\n"app/a.py" = 25000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 25_500)
+        git(self.repo, "mv", "app/a.py", "app/b.py")
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertEqual(result.out.splitlines()[1], "  file limit removed: app/a.py -> app/b.py is 25,500 bytes, over 25,000")
+
+    def test_renaming_a_file_over_its_allowance_and_leaving_the_allowance_behind_is_refused(self):
+        self.adopted('[file_size.allowances]\n"app/a.py" = 25000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 25_500)
+        git(self.repo, "mv", "app/a.py", "app/b.py")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertEqual(result.out.splitlines()[1], "  file limit removed: app/a.py -> app/b.py is 25,500 bytes, over 25,000")
+
+    def test_deleting_an_allowance_above_an_over_cap_files_size_passes(self):
+        # Without the allowance the 22,000-byte file may not grow at all, which is tighter.
+        self.adopted('[file_size.allowances]\n"app/a.py" = 30000\n')
+        with self.on_main():
+            self.write_bytes("app/a.py", 22_000)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
 
     def test_deleting_the_allowance_of_a_file_under_the_cap_passes(self):
         self.adopted('[file_size.allowances]\n"app/a.py" = 25000\n')

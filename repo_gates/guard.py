@@ -8,7 +8,10 @@ Compares head with merge-base(base, head). Loosening is any of:
 - a ceiling added or raised: above the old ceiling, or, when there was none, above the
   larger of the cap and the file's size at the merge base, whatever the allowances say;
 - a file renamed onto a path that has a ceiling, new or old;
-- an allowance removed from a file over the cap;
+- a file that had an allowance at the merge base, followed through a rename, with no
+  allowance under its head path and a size at head over the larger of the old
+  allowance (counted at most ALLOWANCE_MAX) and the cap: it is then held only to its
+  old size;
 - a file at head that is production, or inside the file-size cap, under the merge
   base's attributes and is not under head's (a rule added, removed or reordered);
 - a file inside the file-size cap at the merge base renamed onto a path head's
@@ -230,11 +233,18 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str,
     renames = [(path, source) for path, source in file_size.changed_paths(merge_base, head) if source != path]
     found += [f"renamed onto a ceiling: {source} -> {path}" for path, source in renames if path in new.ceilings]
     # Without an allowance, an over-cap file is held only to its old size, which is
-    # looser. A ceiling never forces a shrink, so removing one never loosens.
-    for path in sorted(old.allowances.keys() - new.allowances.keys()):
+    # looser when that size is over the old allowance. A ceiling never forces a shrink,
+    # so removing one never loosens.
+    moved = {source: path for path, source in renames}
+    for old_path, allowance in sorted(old.allowances.items()):
+        path = moved.get(old_path, old_path)
+        if path in new.allowances:
+            continue
         size = gitio.blob_size(head, path)
-        if size is not None and size > file_size.CAP:
-            found.append(f"file limit removed: {path} is {size:,} bytes, over the cap")
+        limit = max(min(allowance, file_size.ALLOWANCE_MAX), file_size.CAP)
+        if size is not None and size > limit:
+            where = path if path == old_path else f"{old_path} -> {path}"
+            found.append(f"file limit removed: {where} is {size:,} bytes, over {limit:,}")
     found += [f".gitattributes rule added: {rule}" for rule in sorted(attribute_rules(head) - attribute_rules(merge_base))]
     found += path_class_changes(merge_base, head, renames)
     if new.version != old.version:

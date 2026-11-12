@@ -165,8 +165,13 @@ unless the pull request has the `ratchet-loosen` label, when the change:
   already there (a ceiling left on a deleted path, for example), and including a rename
   that changes only case. A ceiling moved with its file to the new path is reported
   both as an added ceiling and as the rename;
-- removes the allowance of a file over the cap. Lowering or removing a ceiling passes:
-  without one, an over-cap file is held to its size;
+- leaves a file that had an allowance with none under its path at `head`, following a
+  rename, while its size at `head` is over the larger of the old allowance (counted at
+  most 37,000 bytes) and the cap. Without an allowance the file is held only to its
+  size, so deleting the allowance of a 25,500-byte file allowed 25,000 counts, and so
+  does renaming the file with the allowance deleted or left under the old path;
+  deleting the 30,000-byte allowance of a 22,000-byte file passes. Lowering or removing
+  a ceiling passes: without one, an over-cap file is held to its size;
 - takes a file out of production or out of the file-size cap: every file at `head` is
   classified under the merge base's `.gitattributes` and under `head`'s, so adding,
   deleting or reordering a rule counts;

@@ -8,10 +8,13 @@ Compares head with merge-base(base, head). Loosening is any of:
 - a ceiling added or raised: above the old ceiling, or, when there was none, above the
   larger of the cap and the file's size at the merge base, whatever the allowances say;
 - a file renamed onto a path that has a ceiling, new or old;
-- a file that had an allowance at the merge base, followed through a rename, with no
-  allowance under its head path and a size at head over the larger of the old
-  allowance (counted at most ALLOWANCE_MAX) and the cap: it is then held only to its
-  old size;
+- a file whose allowance was removed, or a renamed file, that may grow larger under
+  head's limit for its head path than under the merge base's limit for its old path.
+  A limit is the allowance (counted at most ALLOWANCE_MAX), else the larger of the
+  ceiling and the size the file is held to (the smaller of its sizes at the merge base
+  and at head), and never below the cap. This catches a removed allowance that leaves
+  a higher ceiling or a size over the old allowance, and a rename onto a path with a
+  higher allowance;
 - a file at head that is production, or inside the file-size cap, under the merge
   base's attributes and is not under head's (a rule added, removed or reordered);
 - a file inside the file-size cap at the merge base renamed onto a path head's
@@ -227,24 +230,33 @@ def pin_errors(new: Config, steps: list[tuple[str, str, str]]) -> list[str]:
     return errors
 
 
+def _limit(config: Config, path: str, held: int) -> int:
+    """Bytes a file at path may reach under config: its allowance (counted at most
+    ALLOWANCE_MAX), else the larger of its ceiling and the size it is held to; never
+    below the cap."""
+    if path in config.allowances:
+        return max(min(config.allowances[path], file_size.ALLOWANCE_MAX), file_size.CAP)
+    return max(config.ceilings.get(path, 0), held, file_size.CAP)
+
+
 def loosenings(old: Config, new: Config, merge_base: str, head: str,
                old_steps: list, new_steps: list) -> list[str]:
     found = config_loosenings(old, new, merge_base)
     renames = [(path, source) for path, source in file_size.changed_paths(merge_base, head) if source != path]
     found += [f"renamed onto a ceiling: {source} -> {path}" for path, source in renames if path in new.ceilings]
-    # Without an allowance, an over-cap file is held only to its old size, which is
-    # looser when that size is over the old allowance. A ceiling never forces a shrink,
-    # so removing one never loosens.
+    # A ceiling never forces a shrink, so removing one never loosens.
     moved = {source: path for path, source in renames}
-    for old_path, allowance in sorted(old.allowances.items()):
-        path = moved.get(old_path, old_path)
-        if path in new.allowances:
+    removed = old.allowances.keys() - new.allowances.keys()
+    for source in sorted(removed | moved.keys()):
+        path = moved.get(source, source)
+        before, after = gitio.blob_size(merge_base, source), gitio.blob_size(head, path)
+        if before is None or after is None:
             continue
-        size = gitio.blob_size(head, path)
-        limit = max(min(allowance, file_size.ALLOWANCE_MAX), file_size.CAP)
-        if size is not None and size > limit:
-            where = path if path == old_path else f"{old_path} -> {path}"
-            found.append(f"file limit removed: {where} is {size:,} bytes, over {limit:,}")
+        old_limit = _limit(old, source, before)
+        new_limit = _limit(new, path, min(before, after))
+        if new_limit > old_limit:
+            where = path if path == source else f"{source} -> {path}"
+            found.append(f"file limit loosened: {where} {old_limit:,} -> {new_limit:,} bytes")
     found += [f".gitattributes rule added: {rule}" for rule in sorted(attribute_rules(head) - attribute_rules(merge_base))]
     found += path_class_changes(merge_base, head, renames)
     if new.version != old.version:

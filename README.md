@@ -199,7 +199,8 @@ A pull request runs its own version of the workflow, so it can change how the ga
 run in ways a text check cannot see (a job-level condition, for example). The guard
 catches the honest edits; review catches the rest.
 
-Only Sophie applies `size-ok` and `ratchet-loosen`.
+Only Sophie applies `size-ok`. The adopting repository's `AGENTS.md` says who applies
+`ratchet-loosen`.
 
 ## `repo-gates metrics`: architecture metrics never regress
 

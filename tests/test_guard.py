@@ -46,7 +46,7 @@ class Guard(RepoCase):
         refused = self.guard()
         self.assertEqual(refused.code, 1)
         self.assertIn("file limit raised: app/a.py 26,000 -> 30,000 bytes", refused.out)
-        self.assertIn("Only Sophie applies the `ratchet-loosen` label", refused.out)
+        self.assertIn("The `ratchet-loosen` label allows it", refused.out)
 
         allowed = self.guard(["ratchet-loosen"])
         self.assertEqual(allowed.code, 0)

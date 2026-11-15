@@ -302,7 +302,8 @@ def run(base: str, head: str, pr_number: int | None) -> int:
         return 1 if errors else 0
     print(
         f"This change loosens the gates:\n  {listing}\n\n"
-        f"Only Sophie applies the `{LABEL}` label that allows it. Undo the loosening, or say in "
-        f"the pull request why it is needed and re-run this job after she applies the label."
+        f"The `{LABEL}` label allows it; the repository's AGENTS.md says who applies it. Undo "
+        f"the loosening, or say in the pull request what it loosens and why and re-run this job "
+        f"once the label is on."
     )
     return 1

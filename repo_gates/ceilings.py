@@ -148,5 +148,5 @@ def run(init: bool) -> int:
           f"{len(old.keys() - ceilings.keys()):,} dropped, {added:,} added.")
     if added:
         print(f"The guard counts each added ceiling as loosening the gates: the pull request needs the "
-              f"`{guard.LABEL}` label, which only Sophie applies.")
+              f"`{guard.LABEL}` label; the repository's AGENTS.md says who applies it.")
     return 0

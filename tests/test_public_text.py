@@ -166,6 +166,8 @@ class PublicText(RepoCase):
             f"{first[:12]} app.py:3: tailscale-host: host = '[redacted]'",
         ])
         self.assertIn("4 lines in 2 commits in main..change name a private detail.", result.out)
+        self.assertEqual(self.check("--range", f"change ^{git(self.repo, 'rev-parse', 'main').strip()}").out,
+                         result.out.replace("in main..change", "in the range"))
 
     def test_a_pull_request_body_on_stdin_is_judged_line_by_line(self):
         result = self.check("--file", "-", stdin="Fixes #3\n\nSee http://127.0.0.1:3200/session/x\n")

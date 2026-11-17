@@ -68,7 +68,7 @@ def parser() -> argparse.ArgumentParser:
     source.add_argument("--tree", metavar="DIR", help="every tracked file under DIR, a directory of a git checkout")
     source.add_argument("--range", metavar="RANGE",
                         help="added lines, messages, authors and committers of the commits in a git revision "
-                             "range, e.g. origin/main..HEAD")
+                             "range, e.g. origin/main..HEAD, or in revisions separated by spaces (B ^A1 ^A2)")
     source.add_argument("--file", metavar="PATH", help="one file, or - for stdin (a pull request body)")
     t.add_argument("--require-terms", action="store_true",
                    help=f"fail when the private-terms file is missing (path from {public_text.TERMS_ENV}, "

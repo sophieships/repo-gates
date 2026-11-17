@@ -173,9 +173,14 @@ def tree_lines(directory: str) -> tuple[list[Line], str]:
 
 
 def range_lines(rev_range: str) -> tuple[list[Line], str]:
+    """rev_range is one revision range (A..B, or B for all of B's history) or several
+    revisions separated by spaces (B ^A1 ^A2), as `git log` takes them."""
+    revs = rev_range.split()
+    if not revs:
+        raise GateError("--range is empty")
     log = ("-c", "safe.directory=*", "log")
     commits = [c for c in gitio.git(*log, "-z", "--format=%H%x1f%an <%ae>%x1f%cn <%ce>%x1f%B", "--end-of-options",
-                                    rev_range, env=ISOLATED).decode(errors="replace").split("\0") if c.strip()]
+                                    *revs, env=ISOLATED).decode(errors="replace").split("\0") if c.strip()]
     lines = []
     for commit in commits:
         sha, author, committer, message = commit.lstrip("\n").split("\x1f", 3)
@@ -183,11 +188,11 @@ def range_lines(rev_range: str) -> tuple[list[Line], str]:
         lines += _lines(message.rstrip("\n"), f"{sha[:12]} message", None)
     out = gitio.git(*log, "--format=%x00%H", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
                     "--no-renames", "--diff-merges=off", "--src-prefix=a/", "--dst-prefix=b/",
-                    "--end-of-options", rev_range, env=ISOLATED)
+                    "--end-of-options", *revs, env=ISOLATED)
     for chunk in out.decode(errors="replace").split("\0"):
         if chunk:
             lines += _added_lines(chunk)
-    return lines, f"{len(commits)} commits in {rev_range}"
+    return lines, f"{len(commits)} commits in {revs[0] if len(revs) == 1 else 'the range'}"
 
 
 def _added_lines(chunk: str) -> list[Line]:

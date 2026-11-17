@@ -14,7 +14,7 @@ inputs:
     description: Most pull requests in one train.
     default: "5"
   token:
-    description: Token gh uses. The job needs actions, contents and pull-requests write, and checks read.
+    description: Token gh uses. The job needs actions, contents, pull-requests and statuses write, and checks read.
     default: ${{ github.token }}
 runs:
   using: composite

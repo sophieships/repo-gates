@@ -392,6 +392,7 @@ would run it a second time.
      checks: read
      contents: write
      pull-requests: write
+     statuses: write
    concurrency:
      group: merge-train
      cancel-in-progress: false
@@ -411,7 +412,10 @@ would run it a second time.
    takes seconds and holds no runner while the suite runs.
 4. Tell agents, in the repo's AGENTS.md, to add `queue` where they used to set
    auto-merge, and that a pull request the train removed has a comment saying why.
-5. Until Sophie adds a rule that only the train may merge, a direct merge still
+5. A check that asks "did CI pass on this commit of the default branch" (a publish
+   script, a deploy gate) also accepts the `merge train` commit status: the commits
+   the train lands have that status and no run of their own.
+6. Until Sophie adds a rule that only the train may merge, a direct merge still
    works and still gets the default branch's own run.
 
 A pull request that changes a workflow file may be refused by GitHub when the train

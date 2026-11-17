@@ -8,15 +8,16 @@ request gets the queue label and when a CI run completes, so no runner waits for
 Everything it needs is read from GitHub on each call, so a call that crashed at any
 step is finished by the next one:
 
-- No branch `train/<sha>`: assemble. Take the open, non-draft pull requests into the
-  default branch that carry the label and whose check passed on their head, lowest
-  number first, up to --max-batch. Create `train/<default branch sha>` and merge each
+- No branch `train/<sha>`: assemble. Take the open, non-draft pull requests from the
+  repository's own branches into the default branch that carry the label and whose
+  check passed on their head, lowest number first, up to --max-batch. Create `train/<default branch sha>` and merge each
   head into it with the Merges API. Dispatch the workflow on the branch
   (workflow_dispatch) and exit.
 - The branch exists and its run is queued or in progress: exit.
 - The run succeeded: merge each member pull request, in the train's order. Before each
   merge the default branch's tree must equal the train's tree before that member, and
   after it the train's tree with that member, so what lands is what the run tested.
+  The default branch's new head gets a `merge train` commit status that links the run.
 - The run failed: a train of one loses the label and gets a comment. A larger train
   gets `queue-suspect` on every member, and suspects then ride one per train, so the
   pull request that fails alone is the one removed.
@@ -40,6 +41,7 @@ from .gitio import GateError
 
 PREFIX = "train/"
 SUSPECT = "queue-suspect"
+STATUS = "merge train"  # commit status on the default branch's head after a landing
 MERGE_MESSAGE = "Merge pull request #{number} into the merge train"
 MEMBER = re.compile(r"^Merge pull request #(\d+) into the merge train")
 RUN_POLLS = 12  # a dispatched run is listed within seconds; wait up to a minute for it
@@ -116,6 +118,9 @@ def _queued(settings: Settings, default: str) -> list[tuple[dict, str]]:
             why = "draft"
         elif pull["base"]["ref"] != default:
             why = f"its base is {pull['base']['ref']}"
+        elif (pull["head"]["repo"] or {}).get("full_name") != pull["base"]["repo"]["full_name"]:
+            # The train's run gets the workflow's token and secrets; a fork's own run does not.
+            why = "its branch is in another repository"
         elif not _passed(pull["head"]["sha"], settings.check):
             why = f"`{settings.check}` has not passed on its head"
         else:
@@ -233,6 +238,12 @@ def _land(settings: Settings, default: str, members: list[Member], run: dict) ->
         landed.append(member)
         if _tree(default) != member.tree:
             return stop(f"Merging #{member.number} gave `{default}` a tree the train did not test.")
+    head = _commit(default)
+    if head["commit"]["tree"]["sha"] == members[-1].tree:
+        api(f"statuses/{head['sha']}", "POST", {
+            "state": "success", "context": STATUS, "target_url": run["html_url"],
+            "description": f"The merge train's run passed on this tree ({_numbers(members)}).",
+        })
     print(f"Landed {_numbers(members)} on {default}: the tree run {run['html_url']} tested.")
 
 

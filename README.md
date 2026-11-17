@@ -393,12 +393,18 @@ died at any step is finished by the next one.
 
 | What the call finds | What it does |
 |---|---|
-| no train branch | Assembles one: the open, non-draft pull requests into the default branch that carry the label and whose `--check` passed on their head, lowest number first, at most `--max-batch`. It merges each head into the branch with the Merges API and dispatches `--workflow` on it (`workflow_dispatch`). |
+| no train branch | Assembles one: the open, non-draft pull requests from the repository's own branches into the default branch that carry the label and whose `--check` passed on their head, lowest number first, at most `--max-batch`. It merges each head into the branch with the Merges API and dispatches `--workflow` on it (`workflow_dispatch`). |
 | the train's run is queued or in progress | Nothing. |
-| the run succeeded | Merges each member pull request with a merge commit, in the train's order. Before each merge the default branch's tree must equal the train's tree before that member, and after it the train's tree with that member. |
+| the run succeeded | Merges each member pull request with a merge commit, in the train's order. Before each merge the default branch's tree must equal the train's tree before that member, and after it the train's tree with that member. The default branch's new head then gets a `merge train` commit status that links the run. |
 | the run failed, one member | Removes the label and comments with the run's URL. |
 | the run failed, several members | Adds `queue-suspect` to each and comments. Suspects then ride one per train, so the pull request that fails alone is the one removed and the others land. |
 | the run was cancelled, the default branch moved, or a member got a new commit or lost its label | Deletes the branch and assembles again; nobody is removed. |
+
+A pull request from a fork never boards: the train's run gets the workflow's token and
+secrets, which a fork's own run does not. Anyone who can push to the repository can
+already merge a pull request whose check passed, and the train gives them nothing
+more: a `train/` branch someone pushed by hand lands only pull requests that are
+queued and passed, and only while each merge gives the tree the branch claims.
 
 A skipped check is not a pass: a ruleset accepts a `--check` that was skipped (a
 draft's run), the train does not. A pull request that conflicts with the default

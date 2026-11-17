@@ -21,8 +21,8 @@ step is finished by the next one:
 - The run failed: a train of one loses the label and gets a comment. A larger train
   gets `queue-suspect` on every member, and suspects then ride one per train, so the
   pull request that fails alone is the one removed.
-- The run was cancelled, the default branch moved, or a member changed: delete the
-  branch and assemble again.
+- The run was cancelled or failed only in jobs no runner picked up, the default branch
+  moved, or a member changed: delete the branch and assemble again.
 
 Merges made with the workflow's token start no push run, so the default branch gets no
 second run of a tree that already passed. A merge that leaves it on a tree no run
@@ -133,6 +133,15 @@ def _run_of(settings: Settings, branch: str, tip: str) -> dict | None:
     runs = api(f"actions/workflows/{quote(settings.workflow, safe='')}/runs",
                fields={"branch": branch, "event": "workflow_dispatch", "per_page": "20"})["workflow_runs"]
     return max((run for run in runs if run["head_sha"] == tip), key=lambda run: run["id"], default=None)
+
+
+def _no_runner(settings: Settings, run: dict) -> bool:
+    """Whether the run failed only in jobs no runner picked up: the machines failed, and
+    the run says nothing about the tree."""
+    jobs = api(f"actions/runs/{run['id']}/jobs", fields={"filter": "latest", "per_page": "100"})["jobs"]
+    failed = [job for job in jobs if job["name"] != settings.check
+              and job["conclusion"] not in ("success", "skipped", "neutral")]
+    return bool(failed) and not any(job["runner_name"] for job in failed)
 
 
 def _dispatch(settings: Settings, branch: str, tip: str | None = None) -> None:
@@ -277,6 +286,8 @@ def _settle(settings: Settings, default: str, branch: str, tip: str) -> bool:
             _land(settings, default, members, run)
         elif run["conclusion"] in ("cancelled", "skipped"):
             print(f"Run {run['html_url']} was {run['conclusion']}; {_numbers(members)} stays queued.")
+        elif _no_runner(settings, run):
+            print(f"No runner picked up the failed jobs of {run['html_url']}; {_numbers(members)} stays queued.")
         else:
             _red(settings, members, run)
     api(f"git/refs/heads/{branch}", "DELETE")

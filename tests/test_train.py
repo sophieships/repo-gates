@@ -48,8 +48,12 @@ class Forge:
         pull = self.pulls[number]
         return pull["merged_head"] or self.git("rev-parse", pull["branch"])
 
-    def finish(self, conclusion: str) -> None:
-        self.runs[-1].update(status="completed", conclusion=conclusion)
+    def finish(self, conclusion: str, backend_runner: str | None = "runner-1") -> None:
+        self.runs[-1].update(status="completed", conclusion=conclusion, jobs=[
+            {"name": "Frontend", "conclusion": "success", "runner_name": "runner-2"},
+            {"name": "Backend", "conclusion": conclusion, "runner_name": backend_runner},
+            {"name": "CI success", "conclusion": conclusion, "runner_name": "runner-2"},
+        ])
 
     def merge(self, base: str, head: str, message: str) -> str | None:
         """Merge head into the branch base without a checkout; None when base has it."""
@@ -144,6 +148,8 @@ class Forge:
         if parts[0] == "issues" and parts[2] == "comments":
             self.comments.setdefault(int(parts[1]), []).append(fields["body"])
             return {}
+        if parts[:2] == ["actions", "runs"] and parts[3] == "jobs":
+            return {"jobs": self.runs[int(parts[2]) - 1]["jobs"]}
         if path == "actions/workflows/ci.yml/runs":
             assert fields["event"] == "workflow_dispatch"
             listed = [r for r in self.runs if r["head_branch"] == fields["branch"] and r["unlisted"] == 0]
@@ -371,6 +377,18 @@ class Train(RepoCase):
         self.assertNotIn(3, self.forge.comments)
         self.assertEqual([run["status"] for run in self.forge.runs], ["completed", "queued"])
         self.assertEqual(self.files(self.trains()[0]), ["README", "three.txt"])
+
+    def test_a_run_whose_failed_job_got_no_runner_keeps_the_member_and_starts_another(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.finish("failure", backend_runner=None)
+
+        result = self.advance()
+
+        self.assertEqual(self.forge.pulls[3]["labels"], {"queue"})
+        self.assertNotIn(3, self.forge.comments)
+        self.assertEqual([run["status"] for run in self.forge.runs], ["completed", "queued"])
+        self.assertIn(f"No runner picked up the failed jobs of {RUN_URL.format(1)}; #3 stays queued.", result.out)
 
     def test_a_call_that_died_between_two_merges_is_finished_by_the_next(self):
         self.pull(3, {"three.txt": "3\n"})

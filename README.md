@@ -398,7 +398,7 @@ died at any step is finished by the next one.
 | the run succeeded | Merges each member pull request with a merge commit, in the train's order. Before each merge the default branch's tree must equal the train's tree before that member, and after it the train's tree with that member. The default branch's new head then gets a `merge train` commit status that links the run. |
 | the run failed, one member | Removes the label and comments with the run's URL. |
 | the run failed, several members | Adds `queue-suspect` to each and comments. Suspects then ride one per train, so the pull request that fails alone is the one removed and the others land. |
-| the run was cancelled, the default branch moved, or a member got a new commit or lost its label | Deletes the branch and assembles again; nobody is removed. |
+| the run was cancelled or failed only in jobs no runner picked up, the default branch moved, or a member got a new commit or lost its label | Deletes the branch and assembles again; nobody is removed. |
 
 A pull request from a fork never boards: the train's run gets the workflow's token and
 secrets, which a fork's own run does not. Anyone who can push to the repository can

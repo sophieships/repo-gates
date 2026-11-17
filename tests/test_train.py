@@ -26,6 +26,7 @@ class Forge:
         self.refused: dict[int, int] = {}  # pull request -> HTTP status of its merge call
         self.recomputing: dict[int, int] = {}  # pull request -> merge calls GitHub answers 405 first
         self.unlisted_polls = 0  # how many listings a new run stays out of
+        self.finishing: tuple[int, str] | None = None  # listings until the newest run completes, its conclusion
         self.sleeps = 0
         self.writes: list[tuple[str, str]] = []
         self._clock = 0
@@ -156,6 +157,11 @@ class Forge:
             return {"jobs": self.runs[int(parts[2]) - 1]["jobs"]}
         if path == "actions/workflows/ci.yml/runs":
             assert fields["event"] == "workflow_dispatch"
+            if self.finishing:
+                left, conclusion = self.finishing
+                self.finishing = (left - 1, conclusion) if left > 1 else None
+                if left == 1:
+                    self.finish(conclusion)
             listed = [r for r in self.runs if r["head_branch"] == fields["branch"] and r["unlisted"] == 0]
             for run in self.runs:
                 run["unlisted"] = max(0, run["unlisted"] - 1)
@@ -440,6 +446,27 @@ class Train(RepoCase):
         self.assertEqual(self.forge.sleeps, 2)
         self.assertNotIn(5, self.forge.comments)
         self.assertEqual(len(self.forge.runs), 1)
+
+    def test_a_call_told_to_wait_lands_the_run_that_completes_meanwhile(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.finishing = (3, "success")
+
+        self.advance("--wait", "120")
+
+        self.assertEqual(self.merged(), [3])
+        self.assertEqual(self.forge.sleeps, 2)
+
+    def test_a_call_stops_waiting_after_the_seconds_it_was_given(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.finishing = (50, "success")
+
+        result = self.advance("--wait", "10")
+
+        self.assertEqual(self.merged(), [])
+        self.assertEqual(self.forge.sleeps, 2)
+        self.assertIn(f"run {RUN_URL.format(1)} is queued", result.out)
 
     def test_a_run_that_is_listed_late_is_not_dispatched_twice(self):
         self.pull(3, {"three.txt": "3\n"})

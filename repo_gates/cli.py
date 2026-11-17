@@ -61,6 +61,9 @@ def parser() -> argparse.ArgumentParser:
     t.add_argument("--check", default="CI success", help="check that must have passed on a pull request's head")
     t.add_argument("--label", default="queue", help="label that puts a pull request in the queue")
     t.add_argument("--max-batch", type=int, default=5, help="most pull requests in one train")
+    t.add_argument("--wait", type=int, default=0, metavar="SECONDS",
+                   help="wait this long for a train's run that is still in progress; "
+                        "for the call the run starts as its last job")
     t.add_argument("--dry-run", action="store_true", help="print the train and the queue; change nothing")
     t = sub.add_parser("public-text", help="fail text that names a private detail: a home path, host name, "
                                            "session id or private term")
@@ -116,7 +119,7 @@ def run(args: argparse.Namespace) -> int:
     if args.command == "train":
         if args.max_batch < 1:
             raise GateError("--max-batch must be at least 1")
-        return train.run(train.Settings(args.workflow, args.check, args.label, args.max_batch), args.dry_run)
+        return train.run(train.Settings(args.workflow, args.check, args.label, args.max_batch, args.wait), args.dry_run)
     if args.command == "public-text":
         return run_public_text(args)
     if args.command == "metrics":

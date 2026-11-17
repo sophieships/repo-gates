@@ -461,7 +461,7 @@ it only the patterns run. See [docs/adopting.md](docs/adopting.md#10-the-public-
 ## `repo-gates train`: the full suite runs once per batch, before main moves
 
 ```
-repo-gates train --workflow ci.yml [--check "CI success"] [--label queue] [--max-batch 5] [--dry-run]
+repo-gates train --workflow ci.yml [--check "CI success"] [--label queue] [--max-batch 5] [--wait 0] [--dry-run]
 ```
 
 A pull request's own check can then stay small (static checks and the tests its diff
@@ -503,6 +503,12 @@ not rerun a tree that already passed. When a refused merge leaves the default br
 on part of a train, a tree no run tested, the call dispatches the workflow on the
 default branch. `--dry-run` prints the train, its run and each queued pull request
 with what it waits for, and changes nothing.
+
+GitHub starts no workflow when a run that the workflow's token dispatched completes,
+so nothing would call the train when its own run ends. The CI workflow's last job
+therefore starts the train's workflow on a `train/` branch, and that call passes
+`--wait 120`: the run is still in progress while its last job runs and completes
+seconds later.
 
 The workflow needs a `workflow_dispatch` trigger that runs the whole suite. Until a
 ruleset requires the train, a direct merge still works; it moves the default branch,
@@ -584,7 +590,7 @@ fails, after filing or commenting on the issue, and on exit 2 without filing.
 
 `train/action.yml` (`uses: sophieships/repo-gates/train@<sha>`) runs `repo-gates train`
 the same way. Inputs: `workflow`, `check` (`CI success`), `label` (`queue`), `max-batch`
-(5) and `token`. It reads GitHub only, so its job needs no checkout.
+(5), `wait` (0) and `token`. It reads GitHub only, so its job needs no checkout.
 
 ## Development
 

@@ -21,6 +21,13 @@
     kind = "json"           # lines, json or pattern, with that kind's keys (IGNORE_KINDS)
     removals_tighten = false  # lines or pattern; true: removing only entries needs no label
 
+    [ci_budget]             # CI job time budgets; see ci_audit.py
+    min_runs = 10           # a job with fewer runs is not judged
+    setup_patterns = []     # regexes matched at the start of a step name, besides ci_audit's
+
+    [ci_budget.jobs."ci.yml"]  # one table per workflow file: job name = seconds
+    "lint-and-test (3.11)" = 420
+
 A missing file or key takes the default above. Unknown keys are an error, so a typo
 cannot silently fall back to a default. The thresholds and the cap are the same in every
 repo and are set in size.py and file_size.py, not here.
@@ -88,12 +95,20 @@ class Metrics:
 
 
 @dataclass(frozen=True)
+class CiBudget:
+    min_runs: int = 10
+    setup_patterns: tuple[str, ...] = ()
+    jobs: dict[str, dict[str, int]] = field(default_factory=dict)  # workflow file -> job name -> seconds
+
+
+@dataclass(frozen=True)
 class Config:
     version: str | None = None
     notice_only: bool = False
     allowances: dict[str, int] = field(default_factory=dict)
     ceilings: dict[str, int] = field(default_factory=dict)
     metrics: Metrics | None = None
+    ci_budget: CiBudget | None = None
 
 
 def load(rev: str | None) -> Config:
@@ -136,7 +151,7 @@ def parse(source: str, where: str = PATH) -> Config:
         raise GateError(f"{where}: {exc}") from exc
     size = _table(data, "size", where)
     file_size = _table(data, "file_size", where)
-    _known(data, {"version", "size", "file_size", "metrics"}, where)
+    _known(data, {"version", "size", "file_size", "metrics", "ci_budget"}, where)
     _known(size, {"notice_only"}, f"{where} [size]")
     _known(file_size, {"allowances", "ceilings"}, f"{where} [file_size]")
 
@@ -147,7 +162,8 @@ def parse(source: str, where: str = PATH) -> Config:
     if not isinstance(notice_only, bool):
         raise GateError(f"{where}: size.notice_only must be true or false")
     return Config(version=version, notice_only=notice_only, allowances=_byte_limits(file_size, "allowances", where),
-                  ceilings=_byte_limits(file_size, "ceilings", where), metrics=_metrics(data, where))
+                  ceilings=_byte_limits(file_size, "ceilings", where), metrics=_metrics(data, where),
+                  ci_budget=_ci_budget(data, where))
 
 
 def _table(data: dict, key: str, where: str) -> dict:
@@ -164,11 +180,35 @@ def _known(table: dict, keys: set[str], where: str) -> None:
 
 
 def _byte_limits(file_size: dict, key: str, where: str) -> dict[str, int]:
-    limits = _table(file_size, key, f"{where} [file_size]")
-    for path, value in limits.items():
+    return _positive_ints(_table(file_size, key, f"{where} [file_size]"), f"{where} [file_size.{key}]")
+
+
+def _positive_ints(table: dict, where: str) -> dict[str, int]:
+    for name, value in table.items():
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise GateError(f"{where} [file_size.{key}]: {path} must be a positive integer, got {value!r}")
-    return dict(limits)
+            raise GateError(f"{where}: {name} must be a positive integer, got {value!r}")
+    return dict(table)
+
+
+def _ci_budget(data: dict, where: str) -> CiBudget | None:
+    if "ci_budget" not in data:
+        return None
+    table = _table(data, "ci_budget", where)
+    file, where = where, f"{where} [ci_budget]"
+    _known(table, {"min_runs", "setup_patterns", "jobs"}, where)
+    min_runs = _positive_ints({"min_runs": table.get("min_runs", 10)}, where)["min_runs"]
+    patterns = table.get("setup_patterns", [])
+    if not isinstance(patterns, list) or not all(isinstance(p, str) and p for p in patterns):
+        raise GateError(f"{where}: setup_patterns must be a list of regular expressions")
+    for pattern in patterns:
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise GateError(f"{where}: setup pattern {pattern!r} is not a valid regular expression: {exc}") from exc
+    workflows = _table(table, "jobs", where)
+    jobs = {workflow: _positive_ints(_table(workflows, workflow, f"{where} jobs"),
+                                     f'{file} [ci_budget.jobs."{workflow}"]') for workflow in workflows}
+    return CiBudget(min_runs=min_runs, setup_patterns=tuple(patterns), jobs=jobs)
 
 
 def _metrics(data: dict, where: str) -> Metrics | None:

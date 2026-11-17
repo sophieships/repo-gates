@@ -304,6 +304,66 @@ check exists, and before merging it.
 - `git grep -n -e scripts/pr_size -e scripts/check_file_size` finds nothing.
 - `gh api repos/sophieships/<repo>/rulesets` lists the ruleset.
 
+## A weekly CI time audit
+
+A repo that holds its CI jobs to time budgets adds this in a pull request of its own,
+after the size gates are adopted. `repo-gates ci-audit` (see the README) reads the
+recent runs of one workflow and fails when a job's median work time is over its budget
+in `[ci_budget]`.
+
+1. Write the first budgets. With at least `min_runs` (10) runs of every job in the
+   window, from the repository root:
+
+   ```sh
+   SHA=<sha>
+   GH_REPO=sophieships/<repo> uvx --from "git+https://github.com/sophieships/repo-gates@$SHA" \
+     repo-gates ci-audit --workflow ci.yml --runs 150 --event pull_request --update
+   ```
+
+   It writes `[ci_budget.jobs."ci.yml"]` with each job's median setup + run seconds
+   times 1.25, rounded up. Read the table it prints; a job whose median comes from a
+   slow week can get a lower budget by hand, which needs no label. Add `[ci_budget]`
+   with `min_runs` or `setup_patterns` only to change the defaults.
+2. Add the workflow, `.github/workflows/ci-audit.yml`:
+
+   ```yaml
+   name: CI time audit
+   on:
+     schedule:
+       - cron: "17 6 * * 1"   # Mondays 06:17 UTC
+     workflow_dispatch:
+   permissions:
+     actions: read
+     contents: read
+     issues: write
+   jobs:
+     ci-audit:
+       name: CI time audit
+       runs-on: <the runs-on expression the repo's light jobs use>
+       timeout-minutes: 10
+       steps:
+         - uses: actions/checkout@v6
+         - uses: sophieships/repo-gates/ci-audit@<sha>
+           with:
+             workflow: ci.yml
+   ```
+
+   Run it on the self-hosted light runner: vocal-analyzer
+   `${{ vars.CI_RUNNER != 'ubuntu-latest' && vars.CI_RUNNER_LIGHT || vars.CI_RUNNER }}`,
+   fermplot `${{ vars.CI_HOSTED == 'true' && 'ubuntu-latest' || fromJSON('["self-hosted"]') }}`.
+   `runs` (150), `event` (`pull_request`) and `issue-title` (`CI over budget`) take
+   those defaults; set `event: ""` to audit every event. Use the same `<sha>` as
+   `version`. The checkout gives the audit the committed `.repo-gates.toml`.
+3. When the audit fails, it comments on the open `CI over budget` issue, or opens one,
+   with the report and the run's URL. Fix the job that got slower, or, when the new
+   time is accepted, raise its budget by hand in a pull request with `ratchet-loosen`.
+   When a job's median falls, run step 1's command again and commit the lower budgets;
+   lowering needs no label. Removing the budget of a deleted or renamed job needs
+   `ratchet-loosen`, and so does a raised `min_runs` or a deleted `[ci_budget]`.
+
+The audit uses one API call per run plus the run list, about 152 calls a week for 150
+runs, out of the 5,000 an hour the token shares with other sessions.
+
 ## The metrics ratchet
 
 A repo that tracks architecture metrics (import cycles, dead code, duplication, files

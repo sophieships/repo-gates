@@ -36,7 +36,9 @@ Compares head with merge-base(base, head). Loosening is any of:
   cwd or node_bin that is not a plain directory there, or a path added or changed since
   the merge base that is under node_bin or is, or is inside, a node_modules or .venv
   directory; a change that adds [metrics] is judged by every such path at head
-  (metrics.loosenings).
+  (metrics.loosenings);
+- a [ci_budget] job budget raised or removed, min_runs raised, or the [ci_budget] table
+  removed.
 
 A pin that is not a full commit SHA, or that differs from `version`, fails whatever the
 labels say.
@@ -83,6 +85,25 @@ def config_loosenings(old: Config, new: Config, merge_base: str) -> list[str]:
                   else max(file_size.CAP, gitio.blob_size(merge_base, path) or 0))
         if after > before:
             found.append(f"file limit raised: {path} {before:,} -> {after:,} bytes (ceiling)")
+    return found
+
+
+def ci_budget_loosenings(old: Config, new: Config) -> list[str]:
+    """A CI budget raised or removed, min_runs raised (fewer jobs judged), or the
+    [ci_budget] table removed. Adding a budget or lowering one tightens."""
+    if old.ci_budget is None:
+        return []
+    found = [] if new.ci_budget is not None else ["[ci_budget] removed"]
+    after = new.ci_budget or config_module.CiBudget()
+    if after.min_runs > old.ci_budget.min_runs:
+        found.append(f"ci_budget.min_runs raised: {old.ci_budget.min_runs} -> {after.min_runs}")
+    for workflow, budgets in sorted(old.ci_budget.jobs.items()):
+        now = after.jobs.get(workflow, {})
+        for job, before in sorted(budgets.items()):
+            if job not in now:
+                found.append(f"CI budget removed: {workflow} {job!r} ({before:,} s)")
+            elif now[job] > before:
+                found.append(f"CI budget raised: {workflow} {job!r} {before:,} -> {now[job]:,} s")
     return found
 
 
@@ -272,7 +293,7 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str,
     elif old_steps and sorted((p, b) for p, _, b in new_steps) != sorted((p, b) for p, _, b in old_steps):
         changed = sorted({p for p, _, b in new_steps} | {p for p, _, b in old_steps})
         found.append(f"{ACTION} step changed in {', '.join(changed)}")
-    return found + metrics.loosenings(old, new, merge_base, head)
+    return found + metrics.loosenings(old, new, merge_base, head) + ci_budget_loosenings(old, new)
 
 
 def run(base: str, head: str, pr_number: int | None) -> int:

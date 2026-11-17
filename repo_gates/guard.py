@@ -55,7 +55,7 @@ from .config import Config
 
 LABEL = "ratchet-loosen"
 ACTION = "sophieships/repo-gates"
-USES = re.compile(r"^\s*(?:-\s*)?uses:\s*[\"']?sophieships/repo-gates@([^\s\"'#]+)", re.MULTILINE)
+USES = re.compile(r"^\s*(?:-\s*)?uses:\s*[\"']?sophieships/repo-gates(?:/[\w.-]+)*@([^\s\"'#]+)", re.MULTILINE)
 WORKFLOW = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$")
 LOOSE_STATES = {
     ("binary", "set"),

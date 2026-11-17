@@ -195,7 +195,9 @@ unless the pull request has the `ratchet-loosen` label, when the change:
 - has fewer repo-gates steps in `.github/workflows/*.yml` than before, or changes
   anything else inside a repo-gates step, such as an added `if:` or
   `continue-on-error:`. A step runs from its `- ` line to the next line at the same
-  indentation or less; blank and comment-only lines never end it.
+  indentation or less; blank and comment-only lines never end it. A repo-gates step is
+  one that uses `sophieships/repo-gates@<sha>` or an action in a directory of it, such
+  as `sophieships/repo-gates/public-text@<sha>`.
 
 A pin that is not a full commit SHA, or that differs from `version`, fails whatever
 the labels say.
@@ -381,11 +383,15 @@ repo-gates public-text --range RANGE [--require-terms]  # what the commits in a 
 repo-gates public-text --file PATH   [--require-terms]  # one file, or - for stdin (a pull request body)
 ```
 
+`--config-rev REV`, with any source, reads `.repo-gates.toml` as committed at `REV`.
+
 Text in a public repository, its history, its pull requests and its issues is readable
 by anyone, and a commit once pushed stays in the history. The check fails each line that
 names a private detail. `--range` (for example `origin/main..HEAD`, or `HEAD` for the
 whole history) judges every commit in the range: each line it adds, including one a
 later commit removes, its message, and its author's and committer's names and emails.
+For a merge commit the added lines are those its resolution adds to the automatic merge
+of its parents.
 
 Two kinds of rule judge each line.
 
@@ -435,14 +441,20 @@ README.md:6: home-path: The design is in `[redacted]notes/plan.md`.
 stdin:5: loopback-url: Dashboard: [redacted]/runs/12
 ```
 
-`--tree` reads every file `git ls-files` lists under the directory, skipping binary
-files (a NUL byte in the first 8,000 bytes) and reading a symlink as its target's name.
+`--tree` reads every file `git ls-files` lists under the directory, reading a symlink
+as its target's name. `--tree` and `--range` read a binary file as text, so a name in a
+recording's or an image's metadata is found; text stored as UTF-16 is not. A finding in
+a binary line names the line without printing it, and a line longer than 300
+characters is cut to the text around its first match.
+
 Allow entries and repo patterns come from `.repo-gates.toml` in the working tree of the
-checkout the command runs in; `--file` outside a checkout uses the built-in patterns
-only.
+checkout the command runs in, or from the commit `--config-rev` names; `--file` outside
+a checkout uses the built-in patterns only.
 
 `public-text/action.yml` runs the check on a pull request: the range from the base
-commit to the head commit, then the title and body. Its `private-terms` input takes the
+commit to the head commit, then the title and body, both under the base commit's
+`.repo-gates.toml`, so an allow entry takes effect once it is merged. Its
+`private-terms` input takes the
 terms as text, from a repository secret; with it the run uses `--require-terms`, without
 it only the patterns run. See [docs/adopting.md](docs/adopting.md#10-the-public-text-check).
 

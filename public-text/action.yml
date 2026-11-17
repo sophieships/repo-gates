@@ -30,15 +30,18 @@ runs:
         fi
         require=()
         if [ -n "$PRIVATE_TERMS" ]; then
-          export REPO_GATES_PRIVATE_TERMS="${RUNNER_TEMP:-/tmp}/repo-gates-private-terms"
-          (umask 077 && printf '%s\n' "$PRIVATE_TERMS" > "$REPO_GATES_PRIVATE_TERMS")
+          terms=$(mktemp "${RUNNER_TEMP:-/tmp}/repo-gates-private-terms.XXXXXX")
+          trap 'rm -f "$terms"' EXIT
+          printf '%s\n' "$PRIVATE_TERMS" > "$terms"
+          export REPO_GATES_PRIVATE_TERMS="$terms"
           require=(--require-terms)
         fi
+        # The base commit's config decides what is allowed, so a pull request cannot allow its own lines.
         status=0
         echo "== repo-gates public-text: commits"
-        python3 -P -m repo_gates public-text --range "$BASE_SHA..$HEAD_SHA" "${require[@]}" || status=$?
+        python3 -P -m repo_gates public-text --config-rev "$BASE_SHA" --range "$BASE_SHA..$HEAD_SHA" "${require[@]}" || status=$?
         echo
         echo "== repo-gates public-text: title and body"
         printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" \
-          | python3 -P -m repo_gates public-text --file - "${require[@]}" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
+          | python3 -P -m repo_gates public-text --config-rev "$BASE_SHA" --file - "${require[@]}" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
         exit "$status"

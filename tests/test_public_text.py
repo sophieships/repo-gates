@@ -1,5 +1,6 @@
 """repo-gates public-text on throwaway repositories, with invented private terms."""
 
+import glob
 import io
 import os
 import subprocess
@@ -169,6 +170,57 @@ class PublicText(RepoCase):
         self.assertEqual(self.check("--range", f"change ^{git(self.repo, 'rev-parse', 'main').strip()}").out,
                          result.out.replace("in main..change", "in the range"))
 
+    def test_a_line_added_while_resolving_a_merge_is_judged(self):
+        git(self.repo, "checkout", "-q", "main")
+        self.write("notes.md", "from main\n")
+        self.commit("main moves")
+        git(self.repo, "checkout", "-q", "change")
+        self.write("app.py", "a = 1\n")
+        self.commit("add the app")
+        git(self.repo, "merge", "-q", "--no-commit", "--no-ff", "main")
+        self.write("app.py", "a = 1\nowner = 'quillfeather'\n")
+        self.commit("merge main")
+        merge = git(self.repo, "rev-parse", "HEAD").strip()
+
+        result = self.check("--range", "main..change")
+
+        self.assertEqual(result.code, 1)
+        self.assertIn(f"{merge[:12]} app.py:2: private term #2: owner = '[redacted]'", result.out)
+        self.assertIn("1 lines in 2 commits in main..change name a private detail.", result.out)
+
+    def test_a_long_line_is_cut_to_the_text_around_its_first_match(self):
+        self.write("notes.md", "x" * 200 + " quillfeather " + "y" * 200 + "\n")
+        self.commit("add notes")
+
+        result = self.check("--tree", ".")
+
+        self.assertEqual(result.out.splitlines()[0],
+                         "notes.md:1: private term #2: …" + "x" * 149 + " [redacted] " + "y" * 139 + "…")
+
+    def test_a_binary_file_is_read_as_text_and_its_line_is_not_printed(self):
+        with open(os.path.join(self.repo, "take.wav"), "wb") as f:
+            f.write(b"RIFF\0\0\0\0WAVE artist=Quillfeather\0\n")
+        self.commit("add a recording")
+
+        for source in (("--tree", "."), ("--range", "main..change")):
+            with self.subTest(source=source):
+                result = self.check(*source)
+
+                self.assertEqual(result.code, 1)
+                self.assertIn("take.wav:1: private term #2: (binary line not shown)", result.out)
+                self.assertNotIn("RIFF", result.out)
+
+    def test_the_config_of_a_named_revision_decides_what_is_allowed(self):
+        self.write(".repo-gates.toml", "[public_text]\nallow = [{ path = 'app.py' }]\n")
+        self.write("app.py", "host = 'box.tail1234.ts.net'\n")
+        self.commit("allow my own line")
+
+        self.assertEqual(self.check("--range", "main..change").code, 0)
+        result = self.check("--range", "main..change", "--config-rev", "main")
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("app.py:1: tailscale-host: host = '[redacted]'", result.out)
+
     def test_a_pull_request_body_on_stdin_is_judged_line_by_line(self):
         result = self.check("--file", "-", stdin="Fixes #3\n\nSee http://127.0.0.1:3200/session/x\n")
 
@@ -180,6 +232,7 @@ class PublicText(RepoCase):
 
     def test_the_action_fails_a_pull_request_whose_commits_or_body_name_a_private_detail(self):
         self.write("app.py", "host = 'box.tail1234.ts.net'\n")
+        self.write(".repo-gates.toml", "[public_text]\nallow = [{ path = 'app.py' }]\n")
         self.commit("add a host")
         with open(os.path.join(ROOT, "public-text", "action.yml")) as f:
             block = f.read().split("      run: |\n", 1)[1]
@@ -195,6 +248,7 @@ class PublicText(RepoCase):
         self.assertIn("app.py:1: tailscale-host: host = '[redacted]'", proc.stdout)
         self.assertIn("stdin:3: private term #1: Asked [redacted].", proc.stdout)
         self.assertNotIn("Bramwell", proc.stdout)
+        self.assertEqual(glob.glob(os.path.join(self.repo, "repo-gates-private-terms*")), [])
 
 
 class Guard(RepoCase):

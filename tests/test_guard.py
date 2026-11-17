@@ -396,6 +396,19 @@ class Guard(RepoCase):
                 self.assertEqual(result.code, 1)
                 self.assertIn("sophieships/repo-gates step changed in .github/workflows/ci.yml", result.out)
 
+    def test_an_edit_inside_a_step_of_one_of_the_repo_gates_actions_is_refused(self):
+        step = f"      - uses: sophieships/repo-gates/public-text@{PIN_A}\n"
+        with self.on_main():
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+            self.write(".github/workflows/ci.yml", workflow(PIN_A) + step)
+        self.write(".github/workflows/ci.yml", workflow(PIN_A) + step + "        if: false\n")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("sophieships/repo-gates step changed in .github/workflows/ci.yml", result.out)
+
     def test_an_outdented_comment_does_not_end_the_step(self):
         self.adopted()
         self.write(".github/workflows/ci.yml", workflow(PIN_A) + "\n  # outdented note\n"

@@ -5,7 +5,8 @@ One source per run:
 - tree: every tracked file under a directory of a git checkout, as it is on disk;
 - range: what a git revision range adds to history, which stays readable once pushed:
   each commit's added lines, its message, and its author's and committer's names and
-  emails;
+  emails. A merge commit's added lines are what its resolution adds to the automatic
+  merge of its parents;
 - file: one file or stdin, such as a pull request body.
 
 Two kinds of rule judge each line:
@@ -18,8 +19,12 @@ Two kinds of rule judge each line:
   public repository would publish them. No allow entry applies to them, and a finding
   names a term only by its line number in that file.
 
+A binary file is read as text, so a name in a recording's or an image's metadata is
+found; text stored as UTF-16 is not.
+
 A finding prints where the line is, the rules it broke, and the line with every match
-replaced by [redacted].
+replaced by [redacted]. A binary line is named but not printed, and a long line is cut
+to the text around its first match.
 """
 
 from __future__ import annotations
@@ -40,6 +45,7 @@ TERMS_ENV = "REPO_GATES_PRIVATE_TERMS"
 DEFAULT_TERMS = "~/.config/repo-gates/private-terms"
 REGEX_PREFIX = "re:"
 REDACTED = "[redacted]"
+LONGEST_SHOWN = 300
 
 # The name in a home path may not be a placeholder (<name>, $USER, {user}, %USERNAME%) or
 # a directory that belongs to no person: macOS's Shared and a GitHub-hosted runner's home.
@@ -148,11 +154,6 @@ def _lines(text: str, where: str, path: str | None) -> list[Line]:
     return [Line(f"{where}:{n}", path, t.removesuffix("\r")) for n, t in enumerate(text.split("\n"), 1)]
 
 
-def _is_binary(data: bytes) -> bool:
-    """git's test: a NUL byte in the first 8,000 bytes."""
-    return b"\0" in data[:8000]
-
-
 def tree_lines(directory: str) -> tuple[list[Line], str]:
     """Every tracked file under directory as it is on disk; a symlink is its target's
     name, as git stores it. Paths are relative to the repository root."""
@@ -167,8 +168,7 @@ def tree_lines(directory: str) -> tuple[list[Line], str]:
             data = full.read_bytes()
         else:
             continue
-        if not _is_binary(data):
-            lines += _lines(data.decode(errors="replace"), path, path)
+        lines += _lines(data.decode(errors="replace"), path, path)
     return lines, f"{len(paths)} tracked files under {directory}"
 
 
@@ -187,20 +187,21 @@ def range_lines(rev_range: str) -> tuple[list[Line], str]:
         lines += [Line(f"{sha[:12]} author", None, author), Line(f"{sha[:12]} committer", None, committer)]
         lines += _lines(message.rstrip("\n"), f"{sha[:12]} message", None)
     out = gitio.git(*log, "--format=%x00%H", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
-                    "--no-renames", "--diff-merges=off", "--src-prefix=a/", "--dst-prefix=b/",
+                    "--no-renames", "--text", "--diff-merges=remerge", "--src-prefix=a/", "--dst-prefix=b/",
                     "--end-of-options", *revs, env=ISOLATED)
-    for chunk in out.decode(errors="replace").split("\0"):
-        if chunk:
-            lines += _added_lines(chunk)
+    lines += _added_lines(out.decode(errors="replace"))
     return lines, f"{len(commits)} commits in {revs[0] if len(revs) == 1 else 'the range'}"
 
 
-def _added_lines(chunk: str) -> list[Line]:
-    """The added lines of one commit's `git log -p -U0` output, numbered as in the new file."""
-    sha, _, diff = chunk.partition("\n")
-    lines, path, number, in_header = [], None, 0, False
-    for text in diff.split("\n"):
-        if text.startswith("diff --git "):
+def _added_lines(log: str) -> list[Line]:
+    """The added lines in `git log -p -U0 --format=%x00%H` output, numbered as in the new
+    file. Every line of a diff body starts with +, - or a space, so a line that starts
+    with NUL starts a commit even when a file holds NUL bytes."""
+    lines, sha, path, number, in_header = [], "", None, 0, False
+    for text in log.split("\n"):
+        if text.startswith("\0"):
+            sha, path, in_header = text[1:], None, False
+        elif text.startswith("diff --git "):
             in_header, path = True, None
         elif in_header:
             if text.startswith("+++ "):
@@ -225,6 +226,17 @@ def file_lines(source: str) -> tuple[list[Line], str]:
     return _lines(text, source, source), source
 
 
+def _shown(text: str) -> str:
+    text = text.strip()
+    if any(ch == "\ufffd" or (ch != "\t" and not ch.isprintable()) for ch in text):
+        return "(binary line not shown)"
+    if len(text) <= LONGEST_SHOWN:
+        return text
+    start = max(text.find(REDACTED) - LONGEST_SHOWN // 2, 0)
+    end = start + LONGEST_SHOWN
+    return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+
+
 def run(lines: list[Line], checked: str, config: Config, require_terms: bool) -> int:
     rules = pattern_rules(config)
     path = terms_path()
@@ -240,7 +252,7 @@ def run(lines: list[Line], checked: str, config: Config, require_terms: bool) ->
         print(f"No private details in {checked}.")
         return 0
     for f in found:
-        print(f"{f.where}: {', '.join(f.names)}: {f.text.strip()}")
+        print(f"{f.where}: {', '.join(f.names)}: {_shown(f.text)}")
     print(
         f"\n{len(found)} lines in {checked} name a private detail. Replace each with a placeholder "
         "or a plain description. A line a pattern fails that is right as written can be allowed "

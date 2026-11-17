@@ -70,6 +70,9 @@ def parser() -> argparse.ArgumentParser:
                         help="added lines, messages, authors and committers of the commits in a git revision "
                              "range, e.g. origin/main..HEAD, or in revisions separated by spaces (B ^A1 ^A2)")
     source.add_argument("--file", metavar="PATH", help="one file, or - for stdin (a pull request body)")
+    t.add_argument("--config-rev", metavar="REV",
+                   help=f"read {config.PATH} as committed at REV, not from the working tree: a pull "
+                        "request's base, so that the pull request cannot allow its own lines")
     t.add_argument("--require-terms", action="store_true",
                    help=f"fail when the private-terms file is missing (path from {public_text.TERMS_ENV}, "
                         f"default {public_text.DEFAULT_TERMS})")
@@ -89,7 +92,11 @@ def run_public_text(args: argparse.Namespace) -> int:
         lines, checked = public_text.range_lines(args.range)
     else:
         lines, checked = public_text.file_lines(args.file)
-    cfg = config.load_worktree() if gitio.inside_work_tree() else config.Config()
+    if args.config_rev is not None:
+        cfg = config.load(gitio.text("rev-parse", "--verify", "--end-of-options",
+                                     f"{args.config_rev}^{{commit}}").strip())
+    else:
+        cfg = config.load_worktree() if gitio.inside_work_tree() else config.Config()
     return public_text.run(lines, checked, cfg, args.require_terms)
 
 

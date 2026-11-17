@@ -11,8 +11,10 @@ to "read repository contents" has neither and the API answers 403.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from dataclasses import dataclass
+from typing import Any
 
 from .gitio import GateError
 
@@ -58,6 +60,28 @@ def gh(*args: str) -> str:
             "Locally, run gh auth login."
         )
     return proc.stdout
+
+
+class ApiError(GateError):
+    """The REST API refused a call; status is the HTTP status gh reported, if any."""
+
+    def __init__(self, message: str, status: int | None):
+        super().__init__(message)
+        self.status = status
+
+
+def api(path: str, method: str = "GET", fields: dict[str, str] | None = None) -> Any:
+    """Call the REST API of the repository gh resolves; path is relative to the
+    repository. fields go in the query of a GET and in the body otherwise."""
+    args = ["api", "--method", method, f"repos/{{owner}}/{{repo}}/{path}".rstrip("/")]
+    for key, value in (fields or {}).items():
+        args += ["-f", f"{key}={value}"]
+    try:
+        out = gh(*args)
+    except GateError as exc:
+        status = re.search(r"\(HTTP (\d{3})\)", str(exc))
+        raise ApiError(str(exc), int(status.group(1)) if status else None) from exc
+    return json.loads(out) if out.strip() else None
 
 
 def _graphql(query: str, number: int) -> dict:

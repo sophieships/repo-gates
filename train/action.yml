@@ -1,0 +1,35 @@
+name: repo-gates train
+description: Advance the merge train once - assemble queued pull requests, or land or reject the train whose run finished.
+inputs:
+  workflow:
+    description: Workflow file the train dispatches on its branch, e.g. ci.yml. It needs a workflow_dispatch trigger.
+    required: true
+  check:
+    description: Check that must have passed on a pull request's head before it boards.
+    default: CI success
+  label:
+    description: Label that puts a pull request in the queue.
+    default: queue
+  max-batch:
+    description: Most pull requests in one train.
+    default: "5"
+  token:
+    description: Token gh uses. The job needs actions, contents and pull-requests write, and checks read.
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - name: Advance the merge train
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        # This file is in train/; the package is at the root of the action's checkout. The
+        # train reads GitHub only, so the job needs no checkout of the repository.
+        PYTHONPATH: ${{ github.action_path }}/..
+        WORKFLOW: ${{ inputs.workflow }}
+        CHECK: ${{ inputs.check }}
+        LABEL: ${{ inputs.label }}
+        MAX_BATCH: ${{ inputs.max-batch }}
+      run: |
+        python3 -P -m repo_gates train --workflow "$WORKFLOW" --check "$CHECK" --label "$LABEL" --max-batch "$MAX_BATCH"

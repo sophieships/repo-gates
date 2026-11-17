@@ -13,6 +13,9 @@ inputs:
   max-batch:
     description: Most pull requests in one train.
     default: "5"
+  wait:
+    description: Seconds to wait for a train's run that is still in progress. Set it for the call the run starts as its last job.
+    default: "0"
   token:
     description: Token gh uses. The job needs actions, contents, pull-requests and statuses write, and checks read.
     default: ${{ github.token }}
@@ -31,5 +34,6 @@ runs:
         CHECK: ${{ inputs.check }}
         LABEL: ${{ inputs.label }}
         MAX_BATCH: ${{ inputs.max-batch }}
+        WAIT: ${{ inputs.wait }}
       run: |
-        python3 -P -m repo_gates train --workflow "$WORKFLOW" --check "$CHECK" --label "$LABEL" --max-batch "$MAX_BATCH"
+        python3 -P -m repo_gates train --workflow "$WORKFLOW" --check "$CHECK" --label "$LABEL" --max-batch "$MAX_BATCH" --wait "$WAIT"

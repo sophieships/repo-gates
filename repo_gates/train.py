@@ -4,6 +4,9 @@ A pull request's own check runs a selection of the tests; the whole suite then r
 once for a batch, on the exact tree that lands, before the default branch moves. One
 call advances the train as far as it can and exits; a workflow calls it when a pull
 request gets the queue label and when a CI run completes, so no runner waits for a run.
+GitHub starts no workflow for the completion of a run the workflow's token dispatched,
+so the train's run calls the train itself as its last job, and that call uses --wait
+to see the run complete.
 
 Everything it needs is read from GitHub on each call, so a call that crashed at any
 step is finished by the next one:
@@ -55,6 +58,7 @@ class Settings:
     check: str
     label: str
     max_batch: int
+    wait: int = 0  # seconds to wait for a train's run that is still in progress
 
 
 @dataclass(frozen=True)
@@ -290,6 +294,11 @@ def _settle(settings: Settings, default: str, branch: str, tip: str) -> bool:
             _dispatch(settings, branch, tip)
             print(f"Train {branch} had no run; dispatched {settings.workflow} on it.")
             return False
+        waited = 0
+        while run["status"] != "completed" and waited < settings.wait:
+            time.sleep(RUN_POLL_SECONDS)
+            waited += RUN_POLL_SECONDS
+            run = _run_of(settings, branch, tip) or run
         if run["status"] != "completed":
             print(f"Train {branch}: run {run['html_url']} is {run['status']}.")
             return False

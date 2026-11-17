@@ -427,7 +427,25 @@ repo whose pull-request check already runs the whole suite gains nothing: the tr
 would run it a second time.
 
 1. The CI workflow needs `workflow_dispatch:` under `on:`, and a dispatched run must
-   run every lane.
+   run every lane. Its last job starts the train when the run is a train's, because
+   GitHub starts no `workflow_run` for a run the workflow's token dispatched:
+
+   ```yaml
+   advance-train:
+     name: Advance the merge train
+     needs: [<the job that is the required check>]
+     if: always() && github.event_name == 'workflow_dispatch' && startsWith(github.ref_name, 'train/')
+     runs-on: <the runs-on expression the repo's light jobs use>
+     timeout-minutes: 5
+     permissions:
+       actions: write
+     steps:
+       - env:
+           GH_TOKEN: ${{ github.token }}
+           GH_REPO: ${{ github.repository }}
+           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+         run: gh workflow run merge-train.yml --ref "$DEFAULT_BRANCH"
+   ```
 2. Create the labels `queue` and `queue-suspect`.
 3. Add `.github/workflows/merge-train.yml`:
 
@@ -441,6 +459,8 @@ would run it a second time.
      workflow_run:
        workflows: [CI]
        types: [completed]
+     # The CI workflow's `advance-train` job, at the end of a train's run.
+     workflow_dispatch:
    permissions:
      actions: write
      checks: read
@@ -453,13 +473,14 @@ would run it a second time.
    jobs:
      train:
        name: Merge train
-       if: github.event_name == 'workflow_run' || github.event.label.name == 'queue'
+       if: github.event_name != 'pull_request_target' || github.event.label.name == 'queue'
        runs-on: <the runs-on expression the repo's light jobs use>
        timeout-minutes: 10
        steps:
          - uses: sophieships/repo-gates/train@<sha>
            with:
              workflow: ci.yml
+             wait: ${{ github.event_name == 'workflow_dispatch' && '120' || '0' }}
    ```
 
    `workflows:` takes the CI workflow's `name:`, `workflow:` its file name. One call

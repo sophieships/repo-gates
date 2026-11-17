@@ -41,9 +41,9 @@ The orchestrator runs one reduction pass: a fresh size reviewer given
 {NO_SHRINK}
 
 If it is still over the block after one pass, defer the ticket and report the size line
-and, for each allowed move, why it does not apply. Only Sophie approves: the `{APPROVAL_LABEL}`
-label on the pull request, or on the issue it closes with a body line `Size estimate: N`
-(that covers up to 2N new lines). Re-run this job after she does."""
+and, for each allowed move, why it does not apply. Only the repository owner approves: the
+`{APPROVAL_LABEL}` label on the pull request, or on the issue it closes with a body line
+`Size estimate: N` (that covers up to 2N new lines). Re-run this job once the label is on."""
 
 
 @dataclass

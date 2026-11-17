@@ -119,6 +119,8 @@ def _queued(settings: Settings, default: str) -> list[tuple[dict, str]]:
         if "pull_request" not in issue:
             continue
         pull = api(f"pulls/{issue['number']}")
+        if pull["state"] != "open":
+            continue  # the issue listing still shows a pull request for seconds after it merges
         if pull["draft"]:
             why = "draft"
         elif pull["base"]["ref"] != default:

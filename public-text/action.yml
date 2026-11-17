@@ -1,0 +1,44 @@
+name: repo-gates public-text
+description: Fail a pull request whose commits, title or body name a private detail.
+inputs:
+  private-terms:
+    description: Private terms, one per line, in the format of the private-terms file. Pass a secret; empty runs only the patterns.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Public-text check
+      shell: bash
+      env:
+        # -P keeps the working directory (the pull request's checkout) off sys.path, so a
+        # repo_gates package in the pull request cannot replace this one.
+        PYTHONPATH: ${{ github.action_path }}/..
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_TITLE: ${{ github.event.pull_request.title }}
+        PR_BODY: ${{ github.event.pull_request.body }}
+        PRIVATE_TERMS: ${{ inputs.private-terms }}
+      run: |
+        if [ -z "$HEAD_SHA" ]; then
+          echo "::notice::repo-gates public-text checks pull requests; nothing to check on a $EVENT_NAME event."
+          exit 0
+        fi
+        if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+          echo "::error::repo-gates needs python3 3.11 or newer; this runner has $(python3 --version 2>&1)."
+          exit 2
+        fi
+        require=()
+        if [ -n "$PRIVATE_TERMS" ]; then
+          export REPO_GATES_PRIVATE_TERMS="${RUNNER_TEMP:-/tmp}/repo-gates-private-terms"
+          (umask 077 && printf '%s\n' "$PRIVATE_TERMS" > "$REPO_GATES_PRIVATE_TERMS")
+          require=(--require-terms)
+        fi
+        status=0
+        echo "== repo-gates public-text: commits"
+        python3 -P -m repo_gates public-text --range "$BASE_SHA..$HEAD_SHA" "${require[@]}" || status=$?
+        echo
+        echo "== repo-gates public-text: title and body"
+        printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" \
+          | python3 -P -m repo_gates public-text --file - "${require[@]}" || { s=$?; [ "$s" -gt "$status" ] && status=$s; }
+        exit "$status"

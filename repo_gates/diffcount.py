@@ -97,9 +97,9 @@ def parse(out: str) -> list[FileCount]:
             continue
         if in_header:
             if plain.startswith("--- "):
-                old_path = _path(plain[4:], "a/")
+                old_path = path_field(plain[4:], "a/")
             elif plain.startswith("+++ "):
-                new_path = _path(plain[4:], "b/")
+                new_path = path_field(plain[4:], "b/")
             elif plain.startswith("@@"):
                 in_header = False
                 current = FileCount(new_path or old_path or "")
@@ -119,7 +119,8 @@ def parse(out: str) -> list[FileCount]:
     return files
 
 
-def _path(field: str, prefix: str) -> str | None:
+def path_field(field: str, prefix: str) -> str | None:
+    """The path in a `--- a/...` or `+++ b/...` diff header field; None for /dev/null."""
     field = field.rstrip("\t")
     if field == "/dev/null":
         return None

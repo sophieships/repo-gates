@@ -28,6 +28,11 @@
     [ci_budget.jobs."ci.yml"]  # one table per workflow file: job name = seconds
     "lint-and-test (3.11)" = 420
 
+    [public_text]           # the public-text check; see public_text.py
+    allow = [{ path = "docs/*", line = 'localhost:8000' }]  # lines no pattern may fail
+
+    [public_text.patterns]  # the repo's own patterns: name = regular expression
+
 A missing file or key takes the default above. Unknown keys are an error, so a typo
 cannot silently fall back to a default. The thresholds and the cap are the same in every
 repo and are set in size.py and file_size.py, not here.
@@ -102,6 +107,20 @@ class CiBudget:
 
 
 @dataclass(frozen=True)
+class Allow:
+    """A line the public-text patterns may not fail: path is an fnmatch glob, line a
+    regular expression searched in the line; None matches anything."""
+    path: str | None = None
+    line: str | None = None
+
+
+@dataclass(frozen=True)
+class PublicText:
+    patterns: dict[str, str] = field(default_factory=dict)
+    allow: tuple[Allow, ...] = ()
+
+
+@dataclass(frozen=True)
 class Config:
     version: str | None = None
     notice_only: bool = False
@@ -109,6 +128,7 @@ class Config:
     ceilings: dict[str, int] = field(default_factory=dict)
     metrics: Metrics | None = None
     ci_budget: CiBudget | None = None
+    public_text: PublicText = PublicText()
 
 
 def load(rev: str | None) -> Config:
@@ -151,7 +171,7 @@ def parse(source: str, where: str = PATH) -> Config:
         raise GateError(f"{where}: {exc}") from exc
     size = _table(data, "size", where)
     file_size = _table(data, "file_size", where)
-    _known(data, {"version", "size", "file_size", "metrics", "ci_budget"}, where)
+    _known(data, {"version", "size", "file_size", "metrics", "ci_budget", "public_text"}, where)
     _known(size, {"notice_only"}, f"{where} [size]")
     _known(file_size, {"allowances", "ceilings"}, f"{where} [file_size]")
 
@@ -163,7 +183,7 @@ def parse(source: str, where: str = PATH) -> Config:
         raise GateError(f"{where}: size.notice_only must be true or false")
     return Config(version=version, notice_only=notice_only, allowances=_byte_limits(file_size, "allowances", where),
                   ceilings=_byte_limits(file_size, "ceilings", where), metrics=_metrics(data, where),
-                  ci_budget=_ci_budget(data, where))
+                  ci_budget=_ci_budget(data, where), public_text=_public_text(data, where))
 
 
 def _table(data: dict, key: str, where: str) -> dict:
@@ -201,10 +221,7 @@ def _ci_budget(data: dict, where: str) -> CiBudget | None:
     if not isinstance(patterns, list) or not all(isinstance(p, str) and p for p in patterns):
         raise GateError(f"{where}: setup_patterns must be a list of regular expressions")
     for pattern in patterns:
-        try:
-            re.compile(pattern)
-        except re.error as exc:
-            raise GateError(f"{where}: setup pattern {pattern!r} is not a valid regular expression: {exc}") from exc
+        _regex(pattern, f"{where}: setup pattern {pattern!r}")
     workflows = _table(table, "jobs", where)
     jobs = {workflow: _positive_ints(_table(workflows, workflow, f"{where} jobs"),
                                      f'{file} [ci_budget.jobs."{workflow}"]') for workflow in workflows}
@@ -258,13 +275,43 @@ def _metrics(data: dict, where: str) -> Metrics | None:
             raise GateError(f"{at}: removals_tighten applies to lines and pattern lists; removing an entry "
                             "from a json list also edits the lines around it")
         if kind == "pattern":
-            try:
-                re.compile(options["pattern"])
-            except re.error as exc:
-                raise GateError(f"{at}: pattern is not a valid regular expression: {exc}") from exc
+            _regex(options["pattern"], f"{at}: pattern")
         _repo_path(options["file"], "file", at)
         ignore_lists[name] = IgnoreList(kind=kind, options=options, removals_tighten=removals_tighten)
     return Metrics(baseline=baseline, node_bin=node_bin, metrics=metrics, ignore_lists=ignore_lists)
+
+
+def _public_text(data: dict, where: str) -> PublicText:
+    table = _table(data, "public_text", where)
+    where = f"{where} [public_text]"
+    _known(table, {"patterns", "allow"}, where)
+    patterns = _table(table, "patterns", where)
+    for name, pattern in patterns.items():
+        if not isinstance(pattern, str):
+            raise GateError(f"{where}: pattern {name} must be a regular expression string, got {pattern!r}")
+        _regex(pattern, f"{where}: pattern {name}")
+    entries = table.get("allow", [])
+    if not isinstance(entries, list):
+        raise GateError(f"{where}: allow must be a list of tables with path, line or both")
+    allow = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry:
+            raise GateError(f"{where}: each allow entry must be a table with path, line or both, got {entry!r}")
+        _known(entry, {"path", "line"}, f"{where} allow entry")
+        for key, value in entry.items():
+            if not isinstance(value, str) or not value:
+                raise GateError(f"{where}: allow {key} must be a non-empty string, got {value!r}")
+        if "line" in entry:
+            _regex(entry["line"], f"{where}: allow line")
+        allow.append(Allow(path=entry.get("path"), line=entry.get("line")))
+    return PublicText(patterns=dict(patterns), allow=tuple(allow))
+
+
+def _regex(pattern: str, where: str) -> None:
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        raise GateError(f"{where} is not a valid regular expression: {exc}") from exc
 
 
 def _repo_path(value: str, key: str, where: str) -> None:

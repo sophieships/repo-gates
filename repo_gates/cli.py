@@ -1,4 +1,5 @@
-"""repo-gates: the PR-size gate, the file-size cap, the metrics ratchet, the CI time audit, the merge train and the guard over their config.
+"""repo-gates: the PR-size gate, the file-size cap, the metrics ratchet, the CI time audit, the merge train,
+the guard over their config and the public-text check.
 
 Exit status: 0 the gate passed, 1 the gate failed, 2 a usage or environment error.
 """
@@ -6,9 +7,10 @@ Exit status: 0 the gate passed, 1 the gate failed, 2 a usage or environment erro
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
-from . import ceilings, ci_audit, config, file_size, gitio, guard, metrics, size, train
+from . import ceilings, ci_audit, config, file_size, gitio, guard, metrics, public_text, size, train
 from .gitio import GateError
 
 
@@ -60,7 +62,35 @@ def parser() -> argparse.ArgumentParser:
     t.add_argument("--label", default="queue", help="label that puts a pull request in the queue")
     t.add_argument("--max-batch", type=int, default=5, help="most pull requests in one train")
     t.add_argument("--dry-run", action="store_true", help="print the train and the queue; change nothing")
+    t = sub.add_parser("public-text", help="fail text that names a private detail: a home path, host name, "
+                                           "session id or private term")
+    source = t.add_mutually_exclusive_group(required=True)
+    source.add_argument("--tree", metavar="DIR", help="every tracked file under DIR, a directory of a git checkout")
+    source.add_argument("--range", metavar="RANGE",
+                        help="added lines, messages, authors and committers of the commits in a git revision "
+                             "range, e.g. origin/main..HEAD")
+    source.add_argument("--file", metavar="PATH", help="one file, or - for stdin (a pull request body)")
+    t.add_argument("--require-terms", action="store_true",
+                   help=f"fail when the private-terms file is missing (path from {public_text.TERMS_ENV}, "
+                        f"default {public_text.DEFAULT_TERMS})")
     return p
+
+
+def run_public_text(args: argparse.Namespace) -> int:
+    if args.tree is not None:
+        try:
+            os.chdir(args.tree)
+        except OSError as exc:
+            raise GateError(f"--tree {args.tree}: {exc.strerror}") from exc
+        if not gitio.inside_work_tree():
+            raise GateError(f"--tree {args.tree} is not inside a git checkout")
+        lines, checked = public_text.tree_lines(args.tree)
+    elif args.range is not None:
+        lines, checked = public_text.range_lines(args.range)
+    else:
+        lines, checked = public_text.file_lines(args.file)
+    cfg = config.load_worktree() if gitio.inside_work_tree() else config.Config()
+    return public_text.run(lines, checked, cfg, args.require_terms)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -80,6 +110,8 @@ def run(args: argparse.Namespace) -> int:
         if args.max_batch < 1:
             raise GateError("--max-batch must be at least 1")
         return train.run(train.Settings(args.workflow, args.check, args.label, args.max_batch), args.dry_run)
+    if args.command == "public-text":
+        return run_public_text(args)
     if args.command == "metrics":
         return metrics.run(args.metrics_command, config.load_worktree(),
                            out=getattr(args, "out", None), pairs=getattr(args, "pairs", None))

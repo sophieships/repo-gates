@@ -364,6 +364,67 @@ in `[ci_budget]`.
 The audit uses one API call per run plus the run list, about 152 calls a week for 150
 runs, out of the 5,000 an hour the token shares with other sessions.
 
+## A merge train
+
+For a repo whose pull-request check runs a selection of the tests and whose whole
+suite runs on the default branch afterwards. `repo-gates train` (see the README) moves
+that full run in front of the merge and shares it between the queued pull requests. A
+repo whose pull-request check already runs the whole suite gains nothing: the train
+would run it a second time.
+
+1. The CI workflow needs `workflow_dispatch:` under `on:`, and a dispatched run must
+   run every lane.
+2. Create the labels `queue` and `queue-suspect`.
+3. Add `.github/workflows/merge-train.yml`:
+
+   ```yaml
+   name: Merge train
+   on:
+     # pull_request_target runs this file from the default branch with a write token.
+     # The job checks out nothing, so no pull-request code runs with that token.
+     pull_request_target:
+       types: [labeled]
+     workflow_run:
+       workflows: [CI]
+       types: [completed]
+   permissions:
+     actions: write
+     checks: read
+     contents: write
+     pull-requests: write
+     statuses: write
+   concurrency:
+     group: merge-train
+     cancel-in-progress: false
+   jobs:
+     train:
+       name: Merge train
+       if: github.event_name == 'workflow_run' || github.event.label.name == 'queue'
+       runs-on: <the runs-on expression the repo's light jobs use>
+       timeout-minutes: 10
+       steps:
+         - uses: sophieships/repo-gates/train@<sha>
+           with:
+             workflow: ci.yml
+   ```
+
+   `workflows:` takes the CI workflow's `name:`, `workflow:` its file name. One call
+   takes seconds and holds no runner while the suite runs.
+4. Tell agents, in the repo's AGENTS.md, to add `queue` where they used to set
+   auto-merge, and that a pull request the train removed has a comment saying why.
+5. A workflow that reruns failed CI jobs skips the `train/` branches: the train reads
+   a run's first result, and it already rebuilds a train whose failed jobs no runner
+   picked up.
+6. A check that asks "did CI pass on this commit of the default branch" (a publish
+   script, a deploy gate) also accepts the `merge train` commit status: the commits
+   the train lands have that status and no run of their own.
+7. Until Sophie adds a rule that only the train may merge, a direct merge still
+   works and still gets the default branch's own run.
+
+A pull request that changes a workflow file may be refused by GitHub when the train
+merges it with the workflow's token; the train then removes it from the queue with
+GitHub's message, and it merges directly.
+
 ## The metrics ratchet
 
 A repo that tracks architecture metrics (import cycles, dead code, duplication, files

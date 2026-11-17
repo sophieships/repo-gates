@@ -1,7 +1,7 @@
 # repo-gates
 
 Gates shared by sophieships repos: one implementation of the PR-size gate, the
-file-size cap, the architecture-metrics ratchet, a CI time audit and a guard over their config. Each repo calls it from CI through the
+file-size cap, the architecture-metrics ratchet, a CI time audit, a merge train and a guard over their config. Each repo calls it from CI through the
 composite action in this repository and from its local hooks through `uvx`. The design
 is in `/Users/sophie/agents/fleet/2026-10-21-pr-size-limit/plan.md`; how a repo adopts
 it is in [docs/adopting.md](docs/adopting.md).
@@ -372,6 +372,57 @@ the open issue whose title is exactly TITLE, or opens one, adding the Actions ru
 when it runs in Actions. A usage or environment error (exit 2) files nothing. The
 `ci-audit` composite action uses it (see [docs/adopting.md](docs/adopting.md#a-weekly-ci-time-audit)).
 
+## `repo-gates train`: the full suite runs once per batch, before main moves
+
+```
+repo-gates train --workflow ci.yml [--check "CI success"] [--label queue] [--max-batch 5] [--dry-run]
+```
+
+A pull request's own check can then stay small (static checks and the tests its diff
+selects) while the whole suite still passes on every tree that reaches the default
+branch. The suite runs once for a batch of pull requests, on the exact tree that
+lands, instead of once per pull request before the merge and again on the default
+branch after it. GitHub's merge queue does this for organization repositories; the
+train does it for the others, with the workflow's own token.
+
+A pull request joins the queue when someone adds the `--label` label. Each call
+advances the train as far as it can and exits. It keeps no state of its own: the train
+is a branch `train/<sha of the default branch it started from>`, its members are the
+merge commits on that branch, and its result is the workflow run on it, so a call that
+died at any step is finished by the next one.
+
+| What the call finds | What it does |
+|---|---|
+| no train branch | Assembles one: the open, non-draft pull requests from the repository's own branches into the default branch that carry the label and whose `--check` passed on their head, lowest number first, at most `--max-batch`. It merges each head into the branch with the Merges API and dispatches `--workflow` on it (`workflow_dispatch`). |
+| the train's run is queued or in progress | Nothing. |
+| the run succeeded | Merges each member pull request with a merge commit, in the train's order. Before each merge the default branch's tree must equal the train's tree before that member, and after it the train's tree with that member. The default branch's new head then gets a `merge train` commit status that links the run. |
+| the run failed, one member | Removes the label and comments with the run's URL. |
+| the run failed, several members | Adds `queue-suspect` to each and comments. Suspects then ride one per train, so the pull request that fails alone is the one removed and the others land. |
+| the run was cancelled or failed only in jobs no runner picked up, the default branch moved, or a member got a new commit or lost its label | Deletes the branch and assembles again; nobody is removed. |
+
+A pull request from a fork never boards: the train's run gets the workflow's token and
+secrets, which a fork's own run does not. Anyone who can push to the repository can
+already merge a pull request whose check passed, and the train gives them nothing
+more: a `train/` branch someone pushed by hand lands only pull requests that are
+queued and passed, and only while each merge gives the tree the branch claims.
+
+A skipped check is not a pass: a ruleset accepts a `--check` that was skipped (a
+draft's run), the train does not. A pull request that conflicts with the default
+branch is removed with a comment; one that conflicts only with a member ahead of it
+waits for the next train. A merge GitHub refuses for another reason removes the pull
+request with GitHub's message.
+
+Merges made with the workflow's token start no `push` run, so the default branch does
+not rerun a tree that already passed. When a refused merge leaves the default branch
+on part of a train, a tree no run tested, the call dispatches the workflow on the
+default branch. `--dry-run` prints the train, its run and each queued pull request
+with what it waits for, and changes nothing.
+
+The workflow needs a `workflow_dispatch` trigger that runs the whole suite. Until a
+ruleset requires the train, a direct merge still works; it moves the default branch,
+so a train in flight is rebuilt on the new commit when its run ends. See
+[docs/adopting.md](docs/adopting.md#a-merge-train).
+
 ## Config: `.repo-gates.toml`
 
 ```toml
@@ -436,6 +487,10 @@ out with `fetch-depth: 0` and grants `contents: read`, `pull-requests: read` and
 `python3 -P`. Inputs: `workflow`, `runs` (150), `event` (`pull_request`; empty for every
 event), `token` and `issue-title` (`CI over budget`). The step fails when the audit
 fails, after filing or commenting on the issue, and on exit 2 without filing.
+
+`train/action.yml` (`uses: sophieships/repo-gates/train@<sha>`) runs `repo-gates train`
+the same way. Inputs: `workflow`, `check` (`CI success`), `label` (`queue`), `max-batch`
+(5) and `token`. It reads GitHub only, so its job needs no checkout.
 
 ## Development
 

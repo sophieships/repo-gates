@@ -1,4 +1,4 @@
-"""repo-gates: the PR-size gate, the file-size cap, the metrics ratchet, the CI time audit and the guard over their config.
+"""repo-gates: the PR-size gate, the file-size cap, the metrics ratchet, the CI time audit, the merge train and the guard over their config.
 
 Exit status: 0 the gate passed, 1 the gate failed, 2 a usage or environment error.
 """
@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import ceilings, ci_audit, config, file_size, gitio, guard, metrics, size
+from . import ceilings, ci_audit, config, file_size, gitio, guard, metrics, size, train
 from .gitio import GateError
 
 
@@ -53,6 +53,13 @@ def parser() -> argparse.ArgumentParser:
                    help=f"rewrite the workflow's budgets in {config.PATH}: add missing ones, lower, never raise")
     c.add_argument("--report-issue", metavar="TITLE",
                    help="when the gate fails, comment on the open issue with this title or open one")
+
+    t = sub.add_parser("train", help="land queued pull requests in batches behind one full CI run")
+    t.add_argument("--workflow", required=True, help="workflow file the train dispatches on its branch, e.g. ci.yml")
+    t.add_argument("--check", default="CI success", help="check that must have passed on a pull request's head")
+    t.add_argument("--label", default="queue", help="label that puts a pull request in the queue")
+    t.add_argument("--max-batch", type=int, default=5, help="most pull requests in one train")
+    t.add_argument("--dry-run", action="store_true", help="print the train and the queue; change nothing")
     return p
 
 
@@ -69,6 +76,10 @@ def run(args: argparse.Namespace) -> int:
         return file_size.run(gitio.merge_base(base, head), head, config.load(head))
     if args.command == "ci-audit":
         return ci_audit.run(args.workflow, args.runs, args.event, args.update, args.report_issue)
+    if args.command == "train":
+        if args.max_batch < 1:
+            raise GateError("--max-batch must be at least 1")
+        return train.run(train.Settings(args.workflow, args.check, args.label, args.max_batch), args.dry_run)
     if args.command == "metrics":
         return metrics.run(args.metrics_command, config.load_worktree(),
                            out=getattr(args, "out", None), pairs=getattr(args, "pairs", None))

@@ -1,0 +1,466 @@
+"""repo-gates train against GitHub's REST API served from a real repository.
+
+Forge keeps the refs, merges and trees in git, as GitHub does, so a conflict is git's
+conflict and "the tree that landed is the tree that was tested" compares git trees.
+"""
+
+import json
+import subprocess
+from unittest import mock
+from urllib.parse import unquote
+
+from repo_gates.gitio import GateError
+from tests.helpers import RepoCase, git
+
+RUN_URL = "https://github.com/sophieships/app/actions/runs/{}"
+
+
+class Forge:
+    def __init__(self, repo: str):
+        self.repo = repo
+        self.pulls: dict[int, dict] = {}
+        self.checks: dict[str, list[dict]] = {}
+        self.runs: list[dict] = []
+        self.comments: dict[int, list[str]] = {}
+        self.statuses: dict[str, dict] = {}
+        self.refused: dict[int, int] = {}  # pull request -> HTTP status of its merge call
+        self.recomputing: dict[int, int] = {}  # pull request -> merge calls GitHub answers 405 first
+        self.unlisted_polls = 0  # how many listings a new run stays out of
+        self.sleeps = 0
+        self.writes: list[tuple[str, str]] = []
+        self._clock = 0
+
+    def git(self, *args: str) -> str:
+        return git(self.repo, *args).strip()
+
+    def open_pull(self, number: int, branch: str, *, labels=("queue",), check="success", draft=False,
+                  base="main", fork=False) -> None:
+        self.pulls[number] = {"branch": branch, "labels": set(labels), "draft": draft, "base": base,
+                              "merged_head": None, "repo": "stranger/app" if fork else "sophieships/app"}
+        if check:
+            self.check(number, check)
+
+    def check(self, number: int, conclusion: str) -> None:
+        runs = self.checks.setdefault(self.head(number), [])
+        runs.append({"id": sum(len(r) for r in self.checks.values()) + 1, "status": "completed",
+                     "conclusion": conclusion})
+
+    def head(self, number: int) -> str:
+        pull = self.pulls[number]
+        return pull["merged_head"] or self.git("rev-parse", pull["branch"])
+
+    def finish(self, conclusion: str, backend_runner: str | None = "runner-1") -> None:
+        self.runs[-1].update(status="completed", conclusion=conclusion, jobs=[
+            {"name": "Frontend", "conclusion": "success", "runner_name": "runner-2"},
+            {"name": "Backend", "conclusion": conclusion, "runner_name": backend_runner},
+            {"name": "CI success", "conclusion": conclusion, "runner_name": "runner-2"},
+        ])
+
+    def merge(self, base: str, head: str, message: str) -> str | None:
+        """Merge head into the branch base without a checkout; None when base has it."""
+        if subprocess.run(["git", "merge-base", "--is-ancestor", head, base], cwd=self.repo, check=False).returncode == 0:
+            return None
+        merged = subprocess.run(["git", "merge-tree", "--write-tree", base, head], cwd=self.repo,
+                                capture_output=True, text=True, check=False)
+        if merged.returncode:
+            raise GateError("gh api  failed: gh: Merge conflict (HTTP 409)")
+        self._clock += 1
+        date = f"2026-11-17T00:00:{self._clock:02d}Z"
+        commit = subprocess.run(
+            ["git", "commit-tree", merged.stdout.split()[0], "-p", base, "-p", head, "-m", message],
+            cwd=self.repo, check=True, capture_output=True, text=True,
+            env={"GIT_AUTHOR_NAME": "bot", "GIT_AUTHOR_EMAIL": "bot@example.invalid", "GIT_AUTHOR_DATE": date,
+                 "GIT_COMMITTER_NAME": "bot", "GIT_COMMITTER_EMAIL": "bot@example.invalid",
+                 "GIT_COMMITTER_DATE": date, "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"},
+        ).stdout.strip()
+        self.git("update-ref", f"refs/heads/{base}", commit)
+        return commit
+
+    def merge_pull(self, number: int) -> None:
+        head = self.head(number)
+        self.merge("main", head, f"Merge pull request #{number}")
+        self.pulls[number]["merged_head"] = head
+
+    def _pull(self, number: int) -> dict:
+        pull = self.pulls[number]
+        return {"number": number, "draft": pull["draft"], "merged": pull["merged_head"] is not None,
+                "state": "closed" if pull["merged_head"] else "open",
+                "base": {"ref": pull["base"], "repo": {"full_name": "sophieships/app"}},
+                "head": {"sha": self.head(number), "repo": {"full_name": pull["repo"]}}, "labels": [{"name": n} for n in sorted(pull["labels"])]}
+
+    def _commit(self, ref: str) -> dict:
+        sha, *parents = self.git("rev-list", "--parents", "-n", "1", ref).split()
+        return {"sha": sha, "parents": [{"sha": p} for p in parents],
+                "commit": {"message": self.git("log", "-1", "--format=%B", sha),
+                           "tree": {"sha": self.git("rev-parse", f"{sha}^{{tree}}")}}}
+
+    def __call__(self, *args: str) -> str:
+        assert args[:2] == ("api", "--method"), args
+        method, path = args[2], unquote(args[3].removeprefix("repos/{owner}/{repo}").lstrip("/"))
+        fields = dict(a.split("=", 1) for a in args[5::2])
+        if method != "GET":
+            self.writes.append((method, path))
+        return json.dumps(self._route(method, path, fields))
+
+    def _route(self, method: str, path: str, fields: dict):
+        parts = path.split("/")
+        if path == "":
+            return {"default_branch": "main"}
+        if path.startswith("git/matching-refs/heads/"):
+            prefix = "refs/heads/" + path.removeprefix("git/matching-refs/heads/")
+            refs = self.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/")
+            return [{"ref": line.split()[0], "object": {"sha": line.split()[1]}}
+                    for line in refs.splitlines() if line.startswith(prefix)]
+        if path.startswith("git/ref/heads/"):
+            return {"object": {"sha": self.git("rev-parse", path.removeprefix("git/ref/heads/"))}}
+        if (method, path) == ("POST", "git/refs"):
+            self.git("update-ref", fields["ref"], fields["sha"])
+            return {}
+        if method == "DELETE" and path.startswith("git/refs/heads/"):
+            self.git("update-ref", "-d", path.removeprefix("git/"))
+            return None
+        if (method, path) == ("POST", "merges"):
+            sha = self.merge(fields["base"], fields["head"], fields["commit_message"])
+            return None if sha is None else {"sha": sha}
+        if parts[0] == "statuses":
+            self.statuses[parts[1]] = fields
+            return {}
+        if parts[0] == "commits" and parts[-1] == "check-runs":
+            runs = [r for r in self.checks.get(parts[1], []) if fields["check_name"] == "CI success"]
+            return {"check_runs": runs}
+        if parts[0] == "commits":
+            return self._commit(path.removeprefix("commits/"))
+        if path == "issues":
+            numbers = [n for n, p in self.pulls.items() if fields["labels"] in p["labels"] and not p["merged_head"]]
+            return [{"number": 1}, *({"number": n, "pull_request": {}} for n in numbers)]
+        if parts[0] == "pulls" and method == "GET":
+            return self._pull(int(parts[1]))
+        if parts[0] == "pulls" and parts[-1] == "merge":
+            number = int(parts[1])
+            if number in self.refused:
+                raise GateError(f"gh api  failed: gh: Merging is blocked (HTTP {self.refused[number]})")
+            if self.recomputing.get(number):
+                self.recomputing[number] -= 1
+                raise GateError("gh api  failed: gh: Base branch was modified. Review and try the merge again. (HTTP 405)")
+            assert fields == {"merge_method": "merge", "sha": self.head(number)}, fields
+            self.merge_pull(number)
+            return {"merged": True}
+        if parts[0] == "issues" and parts[2] == "labels":
+            labels = self.pulls[int(parts[1])]["labels"]
+            labels.add(fields["labels[]"]) if method == "POST" else labels.remove(parts[3])
+            return []
+        if parts[0] == "issues" and parts[2] == "comments":
+            self.comments.setdefault(int(parts[1]), []).append(fields["body"])
+            return {}
+        if parts[:2] == ["actions", "runs"] and parts[3] == "jobs":
+            return {"jobs": self.runs[int(parts[2]) - 1]["jobs"]}
+        if path == "actions/workflows/ci.yml/runs":
+            assert fields["event"] == "workflow_dispatch"
+            listed = [r for r in self.runs if r["head_branch"] == fields["branch"] and r["unlisted"] == 0]
+            for run in self.runs:
+                run["unlisted"] = max(0, run["unlisted"] - 1)
+            return {"workflow_runs": listed}
+        if path == "actions/workflows/ci.yml/dispatches":
+            number = len(self.runs) + 1
+            self.runs.append({"id": number, "head_branch": fields["ref"], "head_sha": self.git("rev-parse", fields["ref"]),
+                              "status": "queued", "conclusion": None, "html_url": RUN_URL.format(number),
+                              "unlisted": self.unlisted_polls})
+            return None
+        raise AssertionError(f"unexpected call: {method} {path}")
+
+
+class Train(RepoCase):
+    def setUp(self):
+        super().setUp()
+        self.forge = Forge(self.repo)
+
+    def branch(self, name: str, files: dict[str, str], start: str = "main") -> None:
+        git(self.repo, "checkout", "-q", "-B", name, start)
+        for path, content in files.items():
+            self.write(path, content)
+        self.commit(name)
+        git(self.repo, "checkout", "-q", "change")
+
+    def pull(self, number: int, files: dict[str, str], **options) -> None:
+        self.branch(f"pr-{number}", files)
+        self.forge.open_pull(number, f"pr-{number}", **options)
+
+    def advance(self, *extra: str):
+        def sleep(_seconds):
+            self.forge.sleeps += 1
+
+        with mock.patch("repo_gates.train.time.sleep", sleep):
+            result = self.cli("train", "--workflow", "ci.yml", *extra, github=self.forge)
+        self.assertEqual(result.code, 0, result.err)
+        return result
+
+    def trains(self) -> list[str]:
+        return git(self.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/train/").split()
+
+    def files(self, ref: str) -> list[str]:
+        return git(self.repo, "ls-tree", "-r", "--name-only", ref).split()
+
+    def sha(self, ref: str) -> str:
+        return git(self.repo, "rev-parse", ref).strip()
+
+    def merged(self) -> list[int]:
+        return [number for number, pull in self.forge.pulls.items() if pull["merged_head"]]
+
+    def run_branches(self) -> list[str]:
+        return [run["head_branch"] for run in self.forge.runs]
+
+    def test_ready_pull_requests_ride_one_train_with_one_full_run(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"})
+        self.pull(7, {"seven.txt": "7\n"}, draft=True)
+        self.pull(8, {"eight.txt": "8\n"}, check="failure")
+        self.pull(9, {"nine.txt": "9\n"})
+        self.forge.check(9, "skipped")
+        self.pull(10, {"ten.txt": "10\n"}, labels=())
+        self.pull(11, {"eleven.txt": "11\n"}, base="release")
+        self.pull(12, {"twelve.txt": "12\n"}, check=None)
+        self.pull(13, {"thirteen.txt": "13\n"}, fork=True)
+        main = self.sha("main")
+
+        result = self.advance()
+
+        self.assertEqual(self.trains(), [f"train/{main}"])
+        self.assertEqual(self.files(f"train/{main}"), ["README", "five.txt", "three.txt"])
+        self.assertEqual([(r["head_branch"], r["head_sha"]) for r in self.forge.runs],
+                         [(f"train/{main}", self.sha(f"train/{main}"))])
+        self.assertEqual(self.sha("main"), main)
+        self.assertIn("#7 waits: draft", result.out)
+        self.assertIn("#8 waits: `CI success` has not passed on its head", result.out)
+        self.assertIn("#9 waits: `CI success` has not passed on its head", result.out)
+        self.assertIn("#11 waits: its base is release", result.out)
+        self.assertIn("#12 waits: `CI success` has not passed on its head", result.out)
+        self.assertIn("#13 waits: its branch is in another repository", result.out)
+        self.assertNotIn("#10", result.out)
+
+    def test_a_call_during_the_run_changes_nothing(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.runs[-1]["status"] = "in_progress"
+        writes = list(self.forge.writes)
+
+        result = self.advance()
+
+        self.assertEqual(self.forge.writes, writes)
+        self.assertIn(f"run {RUN_URL.format(1)} is in_progress", result.out)
+
+    def test_a_green_run_lands_every_member_and_main_is_the_tested_tree(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"})
+        self.advance()
+        tested = self.sha(f"{self.trains()[0]}^{{tree}}")
+        self.forge.finish("success")
+
+        result = self.advance()
+
+        self.assertEqual(self.merged(), [3, 5])
+        self.assertEqual(self.sha("main^{tree}"), tested)
+        self.assertEqual(self.trains(), [])
+        self.assertEqual(len(self.forge.runs), 1)
+        self.assertIn(f"Landed #3, #5 on main: the tree run {RUN_URL.format(1)} tested.", result.out)
+        self.assertEqual(self.forge.statuses, {self.sha("main"): {
+            "state": "success", "context": "merge train", "target_url": RUN_URL.format(1),
+            "description": "The merge train's run passed on this tree (#3, #5).",
+        }})
+
+    def test_a_pull_request_queued_during_the_run_rides_the_next_train(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.pull(6, {"six.txt": "6\n"})
+        self.advance()
+        self.assertEqual(len(self.forge.runs), 1)
+        self.forge.finish("success")
+
+        self.advance()
+
+        self.assertEqual(self.merged(), [3])
+        self.assertEqual(self.trains(), [f"train/{self.sha('main')}"])
+        self.assertEqual(self.files(self.trains()[0]), ["README", "six.txt", "three.txt"])
+        self.assertEqual(len(self.forge.runs), 2)
+
+    def test_the_train_takes_no_more_than_max_batch(self):
+        for number in (3, 4, 5):
+            self.pull(number, {f"{number}.txt": "x\n"})
+
+        self.advance("--max-batch", "2")
+
+        self.assertEqual(self.files(self.trains()[0]), ["3.txt", "4.txt", "README"])
+
+    def test_a_red_train_of_several_retests_each_member_alone(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"})
+        self.advance()
+        main = self.sha("main")
+        self.forge.finish("failure")
+
+        self.advance()
+
+        self.assertEqual(self.sha("main"), main)
+        self.assertEqual(self.forge.pulls[3]["labels"], {"queue", "queue-suspect"})
+        self.assertEqual(self.forge.pulls[5]["labels"], {"queue", "queue-suspect"})
+        self.assertIn(f"run with #3, #5 failed: {RUN_URL.format(1)}", self.forge.comments[5][0])
+        self.assertEqual(self.files(self.trains()[0]), ["README", "three.txt"])
+        self.assertEqual(len(self.forge.runs), 2)
+
+    def test_the_member_that_fails_alone_leaves_the_queue_and_the_other_lands(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"})
+        self.advance()
+        self.forge.finish("failure")
+        self.advance()
+        self.forge.finish("failure")
+
+        self.advance()
+
+        self.assertEqual(self.forge.pulls[3]["labels"], set())
+        self.assertIn(f"failed with this pull request alone on the train: {RUN_URL.format(2)}",
+                      self.forge.comments[3][-1])
+        self.assertEqual(self.files(self.trains()[0]), ["README", "five.txt"])
+
+        self.forge.finish("success")
+        self.advance()
+
+        self.assertEqual(self.merged(), [5])
+        self.assertEqual(self.files("main"), ["README", "five.txt"])
+
+    def test_a_conflict_with_main_leaves_the_queue_and_a_conflict_with_a_member_waits(self):
+        self.pull(3, {"README": "three\n"})
+        self.pull(4, {"shared.txt": "four\n"})
+        self.pull(5, {"shared.txt": "five\n"})
+        self.branch("main", {"README": "main\n"})
+
+        result = self.advance()
+
+        self.assertEqual(self.files(self.trains()[0]), ["README", "shared.txt"])
+        self.assertEqual(git(self.repo, "show", f"{self.trains()[0]}:shared.txt"), "four\n")
+        self.assertEqual(self.forge.pulls[3]["labels"], set())
+        self.assertIn("it conflicts with `main`.", self.forge.comments[3][0])
+        self.assertEqual(self.forge.pulls[5]["labels"], {"queue"})
+        self.assertNotIn(5, self.forge.comments)
+        self.assertIn("#5 conflicts with #4 ahead of it; it waits for the next train.", result.out)
+
+    def test_main_moving_during_the_run_rebuilds_the_train_on_the_new_main(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.branch("main", {"direct.txt": "d\n"})
+        self.forge.finish("success")
+
+        result = self.advance()
+
+        self.assertEqual(self.merged(), [])
+        self.assertEqual(self.trains(), [f"train/{self.sha('main')}"])
+        self.assertEqual(self.files(self.trains()[0]), ["README", "direct.txt", "three.txt"])
+        self.assertEqual(self.run_branches(), [self.forge.runs[0]["head_branch"], self.trains()[0]])
+        self.assertIn("`main` moved while the train ran. #3 stays queued for the next train.", result.out)
+
+    def test_a_member_pushed_during_the_run_does_not_land(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"})
+        self.advance()
+        self.branch("pr-3", {"three.txt": "changed\n"}, start="pr-3")
+        self.forge.finish("success")
+
+        result = self.advance()
+
+        self.assertEqual(self.merged(), [])
+        self.assertIn("#3 changed while the train ran.", result.out)
+        self.assertEqual(self.files(self.trains()[0]), ["README", "five.txt"])
+
+    def test_a_cancelled_run_keeps_the_members_and_starts_another(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.finish("cancelled")
+
+        self.advance()
+
+        self.assertEqual(self.forge.pulls[3]["labels"], {"queue"})
+        self.assertNotIn(3, self.forge.comments)
+        self.assertEqual([run["status"] for run in self.forge.runs], ["completed", "queued"])
+        self.assertEqual(self.files(self.trains()[0]), ["README", "three.txt"])
+
+    def test_a_run_whose_failed_job_got_no_runner_keeps_the_member_and_starts_another(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.finish("failure", backend_runner=None)
+
+        result = self.advance()
+
+        self.assertEqual(self.forge.pulls[3]["labels"], {"queue"})
+        self.assertNotIn(3, self.forge.comments)
+        self.assertEqual([run["status"] for run in self.forge.runs], ["completed", "queued"])
+        self.assertIn(f"No runner picked up the failed jobs of {RUN_URL.format(1)}; #3 stays queued.", result.out)
+
+    def test_a_call_that_died_between_two_merges_is_finished_by_the_next(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"})
+        self.advance()
+        tested = self.sha(f"{self.trains()[0]}^{{tree}}")
+        self.forge.finish("success")
+        self.forge.merge_pull(3)
+
+        self.advance()
+
+        self.assertEqual(self.merged(), [3, 5])
+        self.assertEqual(self.sha("main^{tree}"), tested)
+        self.assertEqual(self.trains(), [])
+        self.assertEqual(len(self.forge.runs), 1)
+
+    def test_a_merge_refused_after_a_landing_starts_a_full_run_on_main(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"})
+        self.advance()
+        train = self.trains()[0]
+        self.forge.finish("success")
+        self.forge.refused[5] = 405
+
+        self.advance()
+
+        self.assertEqual(self.merged(), [3])
+        self.assertEqual(self.forge.pulls[5]["labels"], set())
+        self.assertIn("GitHub refused the merge", self.forge.comments[5][0])
+        self.assertIn("Merging is blocked (HTTP 405)", self.forge.comments[5][0])
+        self.assertEqual(self.run_branches(), [train, "main"])
+        self.assertEqual(self.forge.statuses, {})
+        self.assertEqual(self.trains(), [])
+
+    def test_a_merge_github_is_not_ready_for_is_tried_again(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"})
+        self.advance()
+        self.forge.finish("success")
+        self.forge.recomputing[5] = 2
+
+        self.advance()
+
+        self.assertEqual(self.merged(), [3, 5])
+        self.assertEqual(self.forge.sleeps, 2)
+        self.assertNotIn(5, self.forge.comments)
+        self.assertEqual(len(self.forge.runs), 1)
+
+    def test_a_run_that_is_listed_late_is_not_dispatched_twice(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.forge.unlisted_polls = 2
+
+        self.advance()
+        self.advance()
+
+        self.assertEqual(len(self.forge.runs), 1)
+        self.assertEqual(self.forge.sleeps, 2)
+
+    def test_a_dry_run_prints_the_train_and_the_queue_and_changes_nothing(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.pull(5, {"five.txt": "5\n"})
+        self.pull(7, {"seven.txt": "7\n"}, draft=True)
+        writes = list(self.forge.writes)
+
+        result = self.advance("--dry-run")
+
+        self.assertEqual(self.forge.writes, writes)
+        self.assertIn(f"Train {self.trains()[0]}: #3; run {RUN_URL.format(1)} queued.", result.out)
+        self.assertIn("#5 queued: ready", result.out)
+        self.assertIn("#7 queued: draft", result.out)

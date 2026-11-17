@@ -1,9 +1,11 @@
 # repo-gates
 
-Gates shared by sophieships repos: one implementation of the PR-size gate, the
-file-size cap, the architecture-metrics ratchet, a CI time audit, a merge train and a guard over their config. Each repo calls it from CI through the
-composite action in this repository and from its local hooks through `uvx`. The design
-is in `/Users/sophie/agents/fleet/2026-10-21-pr-size-limit/plan.md`; how a repo adopts
+Gates for GitHub repositories, kept in one place so every repository that uses them
+runs the same code: the PR-size gate, the file-size cap, the architecture-metrics
+ratchet, a CI time audit, a merge train, a guard over their config, and a check that
+keeps private details out of text that will be published. Each repo calls it from CI
+through the composite actions in this repository and from its local hooks through
+`uvx`, pinned to a commit. How a repo adopts
 it is in [docs/adopting.md](docs/adopting.md).
 
 Python 3.11 or newer, standard library only. Exit status for every command: 0 the gate
@@ -47,9 +49,8 @@ new 412 · moved 1,830 · deleted 960 · tests 650 · docs 40 · generated 3,100
 - Up to the checkpoint (600): nothing else.
 - Over the checkpoint: it asks whether part of the change stands on its own and should
   land first, and passes.
-- Over the block (1,200): it fails unless Sophie approved the size, and
-  points to the reduction pass in `~/.claude/skills/ship/size-review.md` (dotclaude),
-  which lists the allowed and forbidden moves, and says not to shrink to fit.
+- Over the block (1,200): it fails unless the repository's owner approved the size,
+  asks for one reduction pass by a fresh size reviewer, and says not to shrink to fit.
 
 Approval is the `size-ok` label, read fresh from the API with `gh` (a re-run's event
 payload keeps the labels of the first run):
@@ -187,9 +188,10 @@ unless the pull request has the `ratchet-loosen` label, when the change:
   `[ci_budget]` table, whatever it held. Removing the budget of a job that no longer
   runs counts too: the guard cannot tell a renamed job from a deleted one;
 - changes `version` in `.repo-gates.toml` or the workflow's
-  `sophieships/repo-gates@<sha>` pin. A new pin is new rule code, and CI cannot check
-  that the SHA is on repo-gates main, because the workflow token cannot read this
-  private repository;
+  `sophieships/repo-gates@<sha>` pin. A new pin is new rule code, and the guard does
+  not check that the SHA is on repo-gates main;
+- adds a `[public_text]` allow entry, or changes or removes a pattern under
+  `[public_text.patterns]`;
 - has fewer repo-gates steps in `.github/workflows/*.yml` than before, or changes
   anything else inside a repo-gates step, such as an added `if:` or
   `continue-on-error:`. A step runs from its `- ` line to the next line at the same
@@ -202,8 +204,8 @@ A pull request runs its own version of the workflow, so it can change how the ga
 run in ways a text check cannot see (a job-level condition, for example). The guard
 catches the honest edits; review catches the rest.
 
-Only Sophie applies `size-ok`. The adopting repository's `AGENTS.md` says who applies
-`ratchet-loosen`.
+Only the repository's owner applies `size-ok`. The adopting repository's `AGENTS.md`
+says who applies `ratchet-loosen`.
 
 ## `repo-gates metrics`: architecture metrics never regress
 
@@ -284,7 +286,7 @@ dropped, an ignore list grown, any edit to an ignore list's file (deletions incl
 or its removal, and a change to or removal of a metric, an ignore list, `baseline`,
 `node_bin` or the `[metrics]` table. Defining a metric that the merge base's baseline
 already holds also needs the label, because the definition sets the direction `check`
-uses. A pull request that adds `[metrics]` needs the label, so Sophie reviews each
+uses. A pull request that adds `[metrics]` needs the label, so the owner reviews each
 repo's first baseline. Deleting lines from a Python whitelist can turn the text that
 remains into live names, and a `json` or `pattern` file holds rules beside its counted
 entries, such as a scoping key or a forbidden module, so the guard treats every edit to
@@ -345,8 +347,8 @@ rank. Below the table it gives the whole-run wall time per event, p50 and p95, f
 first-attempt runs that ran a budgeted job (or any job, before the workflow has
 budgets); this line is information and never fails.
 
-The budget applies to the median of setup + run over the runs read. The runners of the
-adopting repos share one 6-core host, so one run's time varies 2–3 times with load; a
+The budget applies to the median of setup + run over the runs read. On runners that
+share one host, one run's time can vary 2–3 times with load; a
 per-run time limit would fail a job because the host was busy, and the median over
 many runs moves only when the job itself got slower. Wait is left out of the budget for
 the same reason. For each job with at least `min_runs` runs (default 10):
@@ -371,6 +373,78 @@ over its budget still fails.
 the open issue whose title is exactly TITLE, or opens one, adding the Actions run URL
 when it runs in Actions. A usage or environment error (exit 2) files nothing. The
 `ci-audit` composite action uses it (see [docs/adopting.md](docs/adopting.md#a-weekly-ci-time-audit)).
+## `repo-gates public-text`: no private details in published text
+
+```
+repo-gates public-text --tree DIR    [--require-terms]  # every tracked file under DIR, as on disk
+repo-gates public-text --range RANGE [--require-terms]  # what the commits in a revision range add to history
+repo-gates public-text --file PATH   [--require-terms]  # one file, or - for stdin (a pull request body)
+```
+
+Text in a public repository, its history, its pull requests and its issues is readable
+by anyone, and a commit once pushed stays in the history. The check fails each line that
+names a private detail. `--range` (for example `origin/main..HEAD`, or `HEAD` for the
+whole history) judges every commit in the range: each line it adds, including one a
+later commit removes, its message, and its author's and committer's names and emails.
+
+Two kinds of rule judge each line.
+
+**Patterns**, each with a name, built in for details that are private on any machine:
+
+| Name | Matches |
+|---|---|
+| `home-path` | `/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`; not a placeholder such as `<name>`, `$USER` or `%USERNAME%`, nor `Shared`, `Public` or `runner` |
+| `agents-path` | `~/agents`, `$HOME/agents` |
+| `tailscale-host` | a host name under `.ts.net` |
+| `loopback-url` | `http://` or `https://` to `localhost`, `127.x.x.x`, `[::1]` or `0.0.0.0` with a port |
+| `session-path` | `.claude/projects/`, `.codex/sessions`, `.codex/archived_sessions`, `codex://threads/` |
+| `session-id` | `agent-<hex>`, a `<uuid>.jsonl` file name, a Codex `rollout-<date>-<uuid>` name, `session <8 hex digits>` |
+
+A repo adds its own under `[public_text.patterns]` and may not reuse a built-in name.
+A line matched by an entry of `[public_text] allow` is not judged by any pattern. An
+entry has `path` (an `fnmatch` glob on the path from the repository root, where `*`
+also matches `/`), `line` (a regular expression searched in the line), or both; a
+`path` entry never matches a commit message or identity.
+
+**Private terms**: literal strings or regular expressions that are private to you, such
+as a former name, handle or email, or a host name. They live in a file outside every
+repository, because listing them in a public repository would publish them. The path
+is `$REPO_GATES_PRIVATE_TERMS`, else `~/.config/repo-gates/private-terms`:
+
+```
+# one term per line; blank lines and lines starting with # are skipped
+Old Name
+old.name@example.org
+re:(?i)\boldhandle\b
+```
+
+A plain line matches ignoring case; a line starting with `re:` is a Python regular
+expression, case-sensitive unless it says `(?i)`. No allow entry applies to a private
+term. A finding names a term only as `private term #<line number in the file>`, and an
+invalid expression is reported by line number, so the output never shows a term. When
+the file is missing, the patterns run alone and stderr says the terms were not checked;
+with `--require-terms` a missing file is an error (exit 2).
+
+Each finding is one line: where it is, the rules it broke, and the line with every match
+replaced by `[redacted]`:
+
+```
+README.md:6: home-path: The design is in `[redacted]notes/plan.md`.
+3f2a9c1d8e7b message:3: private term #4: Reviewed by [redacted].
+3f2a9c1d8e7b author: private term #2: Old Name <[redacted]>
+stdin:5: loopback-url: Dashboard: [redacted]/runs/12
+```
+
+`--tree` reads every file `git ls-files` lists under the directory, skipping binary
+files (a NUL byte in the first 8,000 bytes) and reading a symlink as its target's name.
+Allow entries and repo patterns come from `.repo-gates.toml` in the working tree of the
+checkout the command runs in; `--file` outside a checkout uses the built-in patterns
+only.
+
+`public-text/action.yml` runs the check on a pull request: the range from the base
+commit to the head commit, then the title and body. Its `private-terms` input takes the
+terms as text, from a repository secret; with it the run uses `--require-terms`, without
+it only the patterns run. See [docs/adopting.md](docs/adopting.md#10-the-public-text-check).
 
 ## `repo-gates train`: the full suite runs once per batch, before main moves
 
@@ -460,6 +534,14 @@ setup_patterns = ["Run make bootstrap"]   # regexes added to the built-in setup 
 [ci_budget.jobs."ci.yml"] # one table per workflow file: "job name" = seconds; written by --update
 "lint-and-test (3.11)" = 472
 "browser-e2e" = 332
+
+[public_text]             # optional: lines the public-text patterns may not fail
+allow = [
+  { path = "docs/*", line = 'localhost:8000' },
+]
+
+[public_text.patterns]    # optional: the repo's own patterns, name = regular expression
+"internal-tracker" = 'tracker\.example\.internal'
 ```
 
 A missing file or key takes the default shown. An unknown key is an error. The
@@ -477,8 +559,8 @@ commit actions/checkout checks out for a pull request (`refs/pull/N/merge`): bas
 `HEAD^1`, head `HEAD`. The limits, attributes and workflow it reads are therefore main
 merged with the pull request, so a limit main tightened after the branch point applies,
 and a change main made is not counted as the pull request's. It fails if `HEAD` is not
-a merge whose second parent is the pull request's head commit. It works on GitHub-hosted `ubuntu-latest` and
-on the self-hosted runners; both have python3 3.11 or newer and gh. The caller checks
+a merge whose second parent is the pull request's head commit. It works on GitHub-hosted
+`ubuntu-latest` and on a self-hosted runner with python3 3.11 or newer and gh. The caller checks
 out with `fetch-depth: 0` and grants `contents: read`, `pull-requests: read` and
 `issues: read`. See [docs/adopting.md](docs/adopting.md).
 
@@ -499,3 +581,7 @@ make test    # unittest, building throwaway git repositories
 ```
 
 `make test` needs `node` on PATH: without it the madge stand-ins exit 127 and their tests fail.
+
+## License
+
+MIT; see [LICENSE](LICENSE).

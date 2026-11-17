@@ -1,19 +1,12 @@
-# Adopting repo-gates in a sophieships repo
+# Adopting repo-gates
 
-Do every step below in one pull request on the adopting repo, in this order. The
-commands assume the repo is checked out at its root and `gh` is authenticated as
-`sophieships`. Replace `<repo>` with the repository name and `<sha>` with the pinned
-repo-gates commit.
+Do steps 1 to 9 in one pull request on the adopting repo, in this order. The commands
+assume the repo is checked out at its root and `gh` is authenticated as an account that
+can create labels and rulesets in it. Replace `<owner>/<repo>` with the repository and
+`<sha>` with the pinned repo-gates commit. Step 10, the public-text check, can come in
+the same pull request or later.
 
 ## 0. Before you start
-
-- repo-gates is private. Other private repos of the `sophieships` account can use its
-  action because its Actions access setting is "accessible from repositories owned by
-  the user". Check it; the answer must be `{"access_level":"user"}`:
-
-  ```sh
-  gh api repos/sophieships/repo-gates/actions/permissions/access
-  ```
 
 - Pick the pin: the current `main` of repo-gates, as a full 40-character SHA. Never a
   tag or a branch name; the guard refuses anything else.
@@ -22,8 +15,7 @@ repo-gates commit.
   git ls-remote https://github.com/sophieships/repo-gates refs/heads/main | cut -f1
   ```
 
-- `uv` must be installed where hooks run (the Mac and sophie-ubuntu both have it). The
-  first `uvx` run for a SHA fetches and builds it (about 2 to 4 s); later runs use the
+- `uv` must be installed on every machine where the hooks run. The first `uvx` run for a SHA fetches and builds it (about 2 to 4 s); later runs use the
   uv cache (about 0.2 s).
 
 ## 1. Add `.repo-gates.toml` at the repository root
@@ -34,9 +26,8 @@ version = "<sha>"
 
 The thresholds and the cap are the same in every repo and have no keys here.
 
-- A repo adopting the gates for the first time (portfolio-platform, GitGraph,
-  sappho-workspace, berkeley-scene) adds `[size]` with `notice_only = true` for its
-  first week. Over-the-block results are then printed without failing, also when the
+- A repo adopting the gates for the first time adds `[size]` with `notice_only = true`
+  for its first week. Over-the-block results are then printed without failing, also when the
   approval lookup fails (a missing token scope, for example), so a wrong path class or
   permission shows before it blocks anyone. A follow-up pull request a week later deletes
   the line; that tightens, so it needs no label.
@@ -121,22 +112,20 @@ Add the action to the workflow that produces the repo's aggregate required check
 
 - All three permissions are required. A job-level `permissions:` block sets every
   scope it does not name to `none`, and a repository whose default token is "read
-  repository contents" (as fermplot and vocal-analyzer are) grants only contents,
-  metadata and packages without one. vocal-analyzer PR #945's PR-size step failed with
-  HTTP 403 for that reason: its job had no `permissions:` block, so the token had no
-  `issues` or `pull-requests` scope, and it fetched `/issues/945/labels`. repo-gates
-  reads pull-request labels and closing issues through GraphQL and needs both.
+  repository contents" grants only contents, metadata and packages without one; such a
+  job's label lookup fails with HTTP 403. repo-gates reads pull-request labels and
+  closing issues through GraphQL and needs both.
 - `fetch-depth: 0`: the gates measure the merge commit against its first parent, and need both parents of that commit.
 - Leave `ref:` off the checkout step. On a pull request, actions/checkout checks out
   GitHub's merge commit of main and the pull request, and the action measures that
   commit; it fails when `HEAD` is anything else.
 - The step runs guard, file-size and size, in that order, and fails if any failed.
-- Instead of a new job, the step may go in an existing job that runs on pull requests
-  (fermplot: `detect-changes`, after its checkout). Give that job the three permissions
-  above, and put the job's existing condition on the step (fermplot:
-  `if: steps.live.outputs.active == 'true' && github.event_name == 'pull_request'`).
+- Instead of a new job, the step may go in an existing job that runs on pull requests,
+  after its checkout. Give that job the three permissions above, and put the job's
+  existing condition on the step, for example
+  `if: steps.live.outputs.active == 'true' && github.event_name == 'pull_request'`.
 - Use the same `<sha>` as `version` in `.repo-gates.toml`. Upgrading repo-gates later
-  means changing both in one pull request, and that pull request needs Sophie's
+  means changing both in one pull request, and that pull request needs the
   `ratchet-loosen` label: the guard treats any pin change as new rule code. The new
   version's guard also parses main's config, so first delete any key it no longer
   accepts, in a pull request of its own under the pin main has now. That pull request
@@ -147,9 +136,9 @@ Add the action to the workflow that produces the repo's aggregate required check
 
 ### The aggregate check
 
-The aggregate job (fermplot: `CI success`) must list the job that runs repo-gates in
+The aggregate job (for example `CI success`) must list the job that runs repo-gates in
 its `needs:` and fail when any needed job failed or was cancelled. A repo without one
-(vocal-analyzer) adds this job, listing every job in the workflow under `needs:`:
+adds this job, listing every job in the workflow under `needs:`:
 
 ```yaml
   ci-success:
@@ -218,8 +207,7 @@ A local run measures the branch against its merge base with `BASE_REF`, so on a 
 behind main it uses the branch's limits; CI measures the merge with main and applies
 main's.
 
-Add `gates` to the repo's verify target (vocal-analyzer: `verify:`; fermplot: `ci-pr`
-outside GitHub Actions, since its CI runs the action in its own job). Over the block, `size` looks up the
+Add `gates` to the repo's local verify target, such as `verify:`. Over the block, `size` looks up the
 branch's pull request with `gh` for a `size-ok` label on it or on the issue it closes;
 open the draft pull request on the first push so that lookup has something to find.
 
@@ -232,25 +220,21 @@ open the draft pull request on the first push so that lookup has something to fi
 - Mentions in AGENTS.md, Makefile help text and `.gitattributes` comments that name the
   old scripts; point them at `repo-gates` instead.
 
-fermplot only: its `scripts/metrics_ratchet.py` and `scripts/ratchet_guard.py` stay
-until it adopts `repo-gates metrics` in a pull request of its own (see
-[the metrics ratchet](#the-metrics-ratchet) below).
-
 ## 7. Labels and the adoption pull request
 
 The adoption pull request sets `version` for the first time and usually adds
 `size-class` or generated rules, so the guard refuses
-it until Sophie applies `ratchet-loosen`. Say so in the
+it until the owner applies `ratchet-loosen`. Say so in the
 pull request body, list the rules and limits added, and wait. Agents never apply
 `size-ok` or `ratchet-loosen`.
 
 Create both labels if the repo lacks them (creating a label is not applying it):
 
 ```sh
-gh label create size-ok --repo sophieships/<repo> --color 0E8A16 \
-  --description "Sophie approves a change over the size block" 2>/dev/null || true
-gh label create ratchet-loosen --repo sophieships/<repo> --color B60205 \
-  --description "Sophie approves loosening a size gate" 2>/dev/null || true
+gh label create size-ok --repo <owner>/<repo> --color 0E8A16 \
+  --description "The owner approves a change over the size block" 2>/dev/null || true
+gh label create ratchet-loosen --repo <owner>/<repo> --color B60205 \
+  --description "The owner approves loosening a size gate" 2>/dev/null || true
 ```
 
 ## 8. Protect `main` with a ruleset
@@ -258,16 +242,16 @@ gh label create ratchet-loosen --repo sophieships/<repo> --color B60205 \
 Without one, a direct push or a merge with red CI skips every gate. Check first:
 
 ```sh
-gh api repos/sophieships/<repo>/rulesets
+gh api repos/<owner>/<repo>/rulesets
 ```
 
-If a ruleset targeting `refs/heads/main` exists (fermplot: `protect_main`), confirm it
+If a ruleset targeting `refs/heads/main` exists, confirm it
 has a `pull_request` rule and a `required_status_checks` rule naming the aggregate
 check, and change nothing else. Otherwise create one, with `context` set to the
 aggregate job's `name:`:
 
 ```sh
-gh api -X POST repos/sophieships/<repo>/rulesets --input - <<'EOF'
+gh api -X POST repos/<owner>/<repo>/rulesets --input - <<'EOF'
 {
   "name": "protect_main",
   "target": "branch",
@@ -302,7 +286,80 @@ check exists, and before merging it.
   `== repo-gates size`, each with its result, and the size line.
 - `make gates` and a commit through the hook both run locally.
 - `git grep -n -e scripts/pr_size -e scripts/check_file_size` finds nothing.
-- `gh api repos/sophieships/<repo>/rulesets` lists the ruleset.
+- `gh api repos/<owner>/<repo>/rulesets` lists the ruleset.
+
+## 10. The public-text check
+
+For a repository that is public, or will be, `repo-gates public-text` keeps private
+details out of its files, its history and its pull requests. The README lists what it
+matches.
+
+1. Write your private terms (a former name, handle or email, host names) to
+   `~/.config/repo-gates/private-terms` on each machine you commit from, one per line,
+   and make it readable only by you (`chmod 600`). Never commit it. A line starting with
+   `re:` is a regular expression; other lines match ignoring case.
+2. Scan the whole tree and the whole history once, before the repository goes public:
+
+   ```sh
+   RG="uvx --from git+https://github.com/sophieships/repo-gates@<sha> repo-gates"
+   $RG public-text --tree . --require-terms
+   $RG public-text --range HEAD --require-terms
+   ```
+
+   Fix the tree in a pull request. A history finding stays readable once the
+   repository is public, unless the history is rewritten.
+3. Add the pre-push hook, `.githooks/pre-push`. Git passes it one line per pushed ref:
+   local ref, local SHA, remote ref, remote SHA. It checks the commits the remote does
+   not have yet:
+
+   ```sh
+   #!/bin/sh
+   REPO_GATES_SHA=$(sed -n 's/^version *= *"\([0-9a-f]\{40\}\)".*/\1/p' "$(git rev-parse --show-toplevel)/.repo-gates.toml")
+   REPO_GATES_PY=$(env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE uvx -q --from "git+https://github.com/sophieships/repo-gates@$REPO_GATES_SHA" python -c 'import sys; print(sys.executable)' </dev/null) || exit 1
+   zero=0000000000000000000000000000000000000000
+   while read -r local_ref local_sha remote_ref remote_sha; do
+     [ "$local_sha" = "$zero" ] && continue   # a deleted ref pushes no commits
+     if [ "$remote_sha" = "$zero" ]; then
+       # A new branch: the commits no remote-tracking branch has.
+       range="$local_sha $(git for-each-ref --format='^%(objectname)' refs/remotes)"
+     else
+       range="$remote_sha..$local_sha"
+     fi
+     "$REPO_GATES_PY" -m repo_gates public-text --require-terms --range "$range" </dev/null || exit 1
+   done
+   ```
+
+   `--range` takes a revision range (`A..B`) or revisions separated by spaces
+   (`B ^A1 ^A2`), as `git log` does. Point git at the hook with the repo's existing
+   `make hooks` target (`git config core.hooksPath .githooks`).
+4. Add the CI job. It needs the pull request's commits, so check out with
+   `fetch-depth: 0`:
+
+   ```yaml
+     public-text:
+       name: Public text
+       if: github.event_name == 'pull_request'
+       runs-on: <the runs-on expression the repo's other jobs use>
+       timeout-minutes: 5
+       permissions:
+         contents: read
+       steps:
+         - uses: actions/checkout@v6
+           with:
+             fetch-depth: 0
+         - uses: sophieships/repo-gates/public-text@<sha>
+           with:
+             private-terms: ${{ secrets.PRIVATE_TERMS }}
+   ```
+
+   Store the terms file's contents as the repository secret `PRIVATE_TERMS`
+   (`gh secret set PRIVATE_TERMS < ~/.config/repo-gates/private-terms`). GitHub masks a
+   secret's value in logs, and a finding names a term only by its line number. Without
+   the secret, or on a pull request from a fork, which gets no secrets, the step runs
+   the built-in patterns only. List the job in the aggregate check's `needs:`.
+5. For a line a pattern fails that is right as written, such as a README's link to a
+   local development server, add an entry under `[public_text] allow` in
+   `.repo-gates.toml`. Adding one needs `ratchet-loosen`. No entry allows a private term.
 
 ## A weekly CI time audit
 
@@ -316,7 +373,7 @@ in `[ci_budget]`.
 
    ```sh
    SHA=<sha>
-   GH_REPO=sophieships/<repo> uvx --from "git+https://github.com/sophieships/repo-gates@$SHA" \
+   GH_REPO=<owner>/<repo> uvx --from "git+https://github.com/sophieships/repo-gates@$SHA" \
      repo-gates ci-audit --workflow ci.yml --runs 150 --event pull_request --update
    ```
 
@@ -348,10 +405,7 @@ in `[ci_budget]`.
              workflow: ci.yml
    ```
 
-   Run it on the self-hosted light runner: vocal-analyzer
-   `${{ vars.CI_RUNNER != 'ubuntu-latest' && vars.CI_RUNNER_LIGHT || vars.CI_RUNNER }}`,
-   fermplot `${{ vars.CI_HOSTED == 'true' && 'ubuntu-latest' || fromJSON('["self-hosted"]') }}`.
-   `runs` (150), `event` (`pull_request`) and `issue-title` (`CI over budget`) take
+   The job only calls the API, so the repo's lightest runner is enough. `runs` (150), `event` (`pull_request`) and `issue-title` (`CI over budget`) take
    those defaults; set `event: ""` to audit every event. Use the same `<sha>` as
    `version`. The checkout gives the audit the committed `.repo-gates.toml`.
 3. When the audit fails, it comments on the open `CI over budget` issue, or opens one,
@@ -362,7 +416,7 @@ in `[ci_budget]`.
    `ratchet-loosen`, and so does a raised `min_runs` or a deleted `[ci_budget]`.
 
 The audit uses one API call per run plus the run list, about 152 calls a week for 150
-runs, out of the 5,000 an hour the token shares with other sessions.
+runs, out of the 5,000 an hour the token shares with its other uses.
 
 ## A merge train
 
@@ -581,7 +635,7 @@ without `ratchet-loosen`.
 
 The pull request that adds `[metrics]` needs `ratchet-loosen`, as a first `version` does
 in [section 7](#7-labels-and-the-adoption-pull-request): the base branch has no
-`[metrics]` to judge the first baseline by, so Sophie reviews its values and ignore
+`[metrics]` to judge the first baseline by, so the owner reviews its values and ignore
 lists once per repo. Say so in the pull request body and list the baseline values.
 After that, adding a metric that the baseline does not hold, or an ignore list, needs
 no label. Changing or removing a metric's definition, moving a value away from its
@@ -604,12 +658,3 @@ tightens depends on what else the file holds:
 
 Turning the flag on needs `ratchet-loosen` once, and the pull request that turns it on is
 judged without it. Turning it off needs no label.
-
-fermplot moves to it in one pull request. It puts its metric set (backend
-`cwd = "backend"` and `package = "app"`, `node_bin = "frontend/node_modules/.bin"`, its
-four ignore lists as `lines`, `json` and `pattern` kinds) in `.repo-gates.toml` with
-`baseline = "scripts/metrics-baseline.json"`, the file it already has. It points its
-"Metrics ratchet" job at `make metrics-check` (step 4) and deletes
-`scripts/metrics_ratchet.py`, `scripts/ratchet_guard.py` and the "Metrics baseline
-guard" step. The pull request needs `ratchet-loosen` for adding `[metrics]`, so Sophie
-reviews the baseline and the deletions together.

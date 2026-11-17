@@ -1,0 +1,481 @@
+{
+ "runs": [
+  {
+   "id": 44017263785,
+   "event": "pull_request",
+   "conclusion": "success",
+   "created_at": "2026-11-17T04:27:04Z",
+   "run_started_at": "2026-11-17T04:27:04Z",
+   "run_attempt": 1,
+   "head_branch": "fix/release-check-saves-first-release"
+  },
+  {
+   "id": 44016981744,
+   "event": "pull_request",
+   "conclusion": "success",
+   "created_at": "2026-11-17T04:24:38Z",
+   "run_started_at": "2026-11-17T04:24:38Z",
+   "run_attempt": 1,
+   "head_branch": "fix/release-check-saves-first-release"
+  },
+  {
+   "id": 44012346174,
+   "event": "pull_request",
+   "conclusion": "success",
+   "created_at": "2026-11-17T03:44:53Z",
+   "run_started_at": "2026-11-17T03:53:30Z",
+   "run_attempt": 2,
+   "head_branch": "fix/phone-timeline-and-lanes"
+  },
+  {
+   "id": 44011951619,
+   "event": "pull_request",
+   "conclusion": "success",
+   "created_at": "2026-11-17T03:41:21Z",
+   "run_started_at": "2026-11-17T03:41:21Z",
+   "run_attempt": 1,
+   "head_branch": "fix/analyzer-download-dialog"
+  }
+ ],
+ "jobs": {
+  "44017263785": [
+   {
+    "name": "changes",
+    "conclusion": "success",
+    "created_at": "2026-11-17T04:27:05Z",
+    "started_at": "2026-11-17T04:27:07Z",
+    "completed_at": "2026-11-17T04:27:15Z",
+    "runner_name": "sophie-ubuntu-vocal-light-3",
+    "run_attempt": 1,
+    "steps": [
+     {
+      "name": "Set up job",
+      "conclusion": "success",
+      "started_at": "2026-11-17T04:27:08Z",
+      "completed_at": "2026-11-17T04:27:09Z"
+     },
+     {
+      "name": "Run actions/checkout@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T04:27:09Z",
+      "completed_at": "2026-11-17T04:27:11Z"
+     },
+     {
+      "name": "Run echo \"draft=$(gh api \"repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST\" --jq .draft)\" >> \"$GITHUB_OUTPUT\"",
+      "conclusion": "success",
+      "started_at": "2026-11-17T04:27:11Z",
+      "completed_at": "2026-11-17T04:27:12Z"
+     },
+     {
+      "name": "Run python3 scripts/ci_changes.py >> \"$GITHUB_OUTPUT\"",
+      "conclusion": "success",
+      "started_at": "2026-11-17T04:27:12Z",
+      "completed_at": "2026-11-17T04:27:12Z"
+     },
+     {
+      "name": "Post Run actions/checkout@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T04:27:12Z",
+      "completed_at": "2026-11-17T04:27:12Z"
+     },
+     {
+      "name": "Complete job",
+      "conclusion": "success",
+      "started_at": "2026-11-17T04:27:12Z",
+      "completed_at": "2026-11-17T04:27:12Z"
+     }
+    ]
+   },
+   {
+    "name": "Rust core",
+    "conclusion": "skipped",
+    "created_at": "2026-11-17T04:27:16Z",
+    "started_at": "2026-11-17T04:27:16Z",
+    "completed_at": "2026-11-17T04:27:15Z",
+    "runner_name": null,
+    "run_attempt": 1,
+    "steps": []
+   }
+  ],
+  "44016981744": [
+   {
+    "name": "changes",
+    "conclusion": "success",
+    "created_at": "2026-11-17T04:24:38Z",
+    "started_at": "2026-11-17T04:24:40Z",
+    "completed_at": "2026-11-17T04:24:48Z",
+    "runner_name": "sophie-ubuntu-vocal-light-1",
+    "run_attempt": 1,
+    "steps": [
+     {
+      "name": "Set up job",
+      "conclusion": "success",
+      "started_at": "2026-11-17T04:24:41Z",
+      "completed_at": "2026-11-17T04:24:43Z"
+     },
+     {
+      "name": "Run actions/checkout@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T04:24:43Z",
+      "completed_at": "2026-11-17T04:24:44Z"
+     },
+     {
+      "name": "Run echo \"draft=$(gh api \"repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST\" --jq .draft)\" >> \"$GITHUB_OUTPUT\"",
+      "conclusion": "success",
+      "started_at": "2026-11-17T04:24:44Z",
+      "completed_at": "2026-11-17T04:24:45Z"
+     },
+     {
+      "name": "Run python3 scripts/ci_changes.py >> \"$GITHUB_OUTPUT\"",
+      "conclusion": "success",
+      "started_at": "2026-11-17T04:24:45Z",
+      "completed_at": "2026-11-17T04:24:45Z"
+     },
+     {
+      "name": "Post Run actions/checkout@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T04:24:45Z",
+      "completed_at": "2026-11-17T04:24:45Z"
+     },
+     {
+      "name": "Complete job",
+      "conclusion": "success",
+      "started_at": "2026-11-17T04:24:45Z",
+      "completed_at": "2026-11-17T04:24:45Z"
+     }
+    ]
+   },
+   {
+    "name": "Rust core",
+    "conclusion": "skipped",
+    "created_at": "2026-11-17T04:24:49Z",
+    "started_at": "2026-11-17T04:24:49Z",
+    "completed_at": "2026-11-17T04:24:49Z",
+    "runner_name": null,
+    "run_attempt": 1,
+    "steps": []
+   }
+  ],
+  "44012346174": [
+   {
+    "name": "changes",
+    "conclusion": "success",
+    "created_at": "2026-11-17T03:45:04Z",
+    "started_at": "2026-11-17T03:45:06Z",
+    "completed_at": "2026-11-17T03:45:12Z",
+    "runner_name": "sophie-ubuntu-vocal-light-3",
+    "run_attempt": 1,
+    "steps": [
+     {
+      "name": "Set up job",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:07Z",
+      "completed_at": "2026-11-17T03:45:08Z"
+     },
+     {
+      "name": "Run actions/checkout@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:08Z",
+      "completed_at": "2026-11-17T03:45:08Z"
+     },
+     {
+      "name": "Run echo \"draft=$(gh api \"repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST\" --jq .draft)\" >> \"$GITHUB_OUTPUT\"",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:08Z",
+      "completed_at": "2026-11-17T03:45:09Z"
+     },
+     {
+      "name": "Run python3 scripts/ci_changes.py >> \"$GITHUB_OUTPUT\"",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:09Z",
+      "completed_at": "2026-11-17T03:45:09Z"
+     },
+     {
+      "name": "Post Run actions/checkout@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:09Z",
+      "completed_at": "2026-11-17T03:45:10Z"
+     },
+     {
+      "name": "Complete job",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:10Z",
+      "completed_at": "2026-11-17T03:45:10Z"
+     }
+    ]
+   },
+   {
+    "name": "Rust core",
+    "conclusion": "success",
+    "created_at": "2026-11-17T03:45:13Z",
+    "started_at": "2026-11-17T03:45:14Z",
+    "completed_at": "2026-11-17T03:47:41Z",
+    "runner_name": "sophie-ubuntu-vocal-4",
+    "run_attempt": 1,
+    "steps": [
+     {
+      "name": "Set up job",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:16Z",
+      "completed_at": "2026-11-17T03:45:18Z"
+     },
+     {
+      "name": "Run actions/checkout@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:18Z",
+      "completed_at": "2026-11-17T03:45:20Z"
+     },
+     {
+      "name": "Run astral-sh/setup-uv@v8.0.0",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:20Z",
+      "completed_at": "2026-11-17T03:45:21Z"
+     },
+     {
+      "name": "Run actions/setup-node@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:21Z",
+      "completed_at": "2026-11-17T03:45:22Z"
+     },
+     {
+      "name": "Install the pinned Rust toolchain",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:22Z",
+      "completed_at": "2026-11-17T03:45:22Z"
+     },
+     {
+      "name": "Check formatting, run Clippy and the Rust tests",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:22Z",
+      "completed_at": "2026-11-17T03:46:06Z"
+     },
+     {
+      "name": "Build the wheel and the WebAssembly module, then compare them with the Python reference",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:46:06Z",
+      "completed_at": "2026-11-17T03:47:36Z"
+     },
+     {
+      "name": "Check that the committed WebAssembly module is the build of rust/",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:47:36Z",
+      "completed_at": "2026-11-17T03:47:36Z"
+     },
+     {
+      "name": "Post Run actions/setup-node@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:47:36Z",
+      "completed_at": "2026-11-17T03:47:37Z"
+     },
+     {
+      "name": "Post Run astral-sh/setup-uv@v8.0.0",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:47:37Z",
+      "completed_at": "2026-11-17T03:47:37Z"
+     },
+     {
+      "name": "Post Run actions/checkout@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:47:37Z",
+      "completed_at": "2026-11-17T03:47:37Z"
+     },
+     {
+      "name": "Complete job",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:47:37Z",
+      "completed_at": "2026-11-17T03:47:37Z"
+     }
+    ]
+   },
+   {
+    "name": "Rust core",
+    "conclusion": "success",
+    "created_at": "2026-11-17T03:53:38Z",
+    "started_at": "2026-11-17T03:45:14Z",
+    "completed_at": "2026-11-17T03:47:41Z",
+    "runner_name": "sophie-ubuntu-vocal-4",
+    "run_attempt": 2,
+    "steps": [
+     {
+      "name": "Set up job",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:16Z",
+      "completed_at": "2026-11-17T03:45:18Z"
+     },
+     {
+      "name": "Run actions/checkout@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:18Z",
+      "completed_at": "2026-11-17T03:45:20Z"
+     },
+     {
+      "name": "Run astral-sh/setup-uv@v8.0.0",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:20Z",
+      "completed_at": "2026-11-17T03:45:21Z"
+     },
+     {
+      "name": "Run actions/setup-node@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:21Z",
+      "completed_at": "2026-11-17T03:45:22Z"
+     },
+     {
+      "name": "Install the pinned Rust toolchain",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:22Z",
+      "completed_at": "2026-11-17T03:45:22Z"
+     },
+     {
+      "name": "Check formatting, run Clippy and the Rust tests",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:22Z",
+      "completed_at": "2026-11-17T03:46:06Z"
+     },
+     {
+      "name": "Build the wheel and the WebAssembly module, then compare them with the Python reference",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:46:06Z",
+      "completed_at": "2026-11-17T03:47:36Z"
+     },
+     {
+      "name": "Check that the committed WebAssembly module is the build of rust/",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:47:36Z",
+      "completed_at": "2026-11-17T03:47:36Z"
+     },
+     {
+      "name": "Post Run actions/setup-node@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:47:36Z",
+      "completed_at": "2026-11-17T03:47:37Z"
+     },
+     {
+      "name": "Post Run astral-sh/setup-uv@v8.0.0",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:47:37Z",
+      "completed_at": "2026-11-17T03:47:37Z"
+     },
+     {
+      "name": "Post Run actions/checkout@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:47:37Z",
+      "completed_at": "2026-11-17T03:47:37Z"
+     },
+     {
+      "name": "Complete job",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:47:37Z",
+      "completed_at": "2026-11-17T03:47:37Z"
+     }
+    ]
+   },
+   {
+    "name": "changes",
+    "conclusion": "success",
+    "created_at": "2026-11-17T03:53:38Z",
+    "started_at": "2026-11-17T03:45:06Z",
+    "completed_at": "2026-11-17T03:45:12Z",
+    "runner_name": "sophie-ubuntu-vocal-light-3",
+    "run_attempt": 2,
+    "steps": [
+     {
+      "name": "Set up job",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:07Z",
+      "completed_at": "2026-11-17T03:45:08Z"
+     },
+     {
+      "name": "Run actions/checkout@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:08Z",
+      "completed_at": "2026-11-17T03:45:08Z"
+     },
+     {
+      "name": "Run echo \"draft=$(gh api \"repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST\" --jq .draft)\" >> \"$GITHUB_OUTPUT\"",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:08Z",
+      "completed_at": "2026-11-17T03:45:09Z"
+     },
+     {
+      "name": "Run python3 scripts/ci_changes.py >> \"$GITHUB_OUTPUT\"",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:09Z",
+      "completed_at": "2026-11-17T03:45:09Z"
+     },
+     {
+      "name": "Post Run actions/checkout@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:09Z",
+      "completed_at": "2026-11-17T03:45:10Z"
+     },
+     {
+      "name": "Complete job",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:45:10Z",
+      "completed_at": "2026-11-17T03:45:10Z"
+     }
+    ]
+   }
+  ],
+  "44011951619": [
+   {
+    "name": "changes",
+    "conclusion": "success",
+    "created_at": "2026-11-17T03:41:22Z",
+    "started_at": "2026-11-17T03:41:39Z",
+    "completed_at": "2026-11-17T03:41:46Z",
+    "runner_name": "sophie-ubuntu-vocal-light-3",
+    "run_attempt": 1,
+    "steps": [
+     {
+      "name": "Set up job",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:41:40Z",
+      "completed_at": "2026-11-17T03:41:41Z"
+     },
+     {
+      "name": "Run actions/checkout@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:41:41Z",
+      "completed_at": "2026-11-17T03:41:42Z"
+     },
+     {
+      "name": "Run echo \"draft=$(gh api \"repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST\" --jq .draft)\" >> \"$GITHUB_OUTPUT\"",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:41:42Z",
+      "completed_at": "2026-11-17T03:41:43Z"
+     },
+     {
+      "name": "Run python3 scripts/ci_changes.py >> \"$GITHUB_OUTPUT\"",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:41:43Z",
+      "completed_at": "2026-11-17T03:41:43Z"
+     },
+     {
+      "name": "Post Run actions/checkout@v6",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:41:43Z",
+      "completed_at": "2026-11-17T03:41:43Z"
+     },
+     {
+      "name": "Complete job",
+      "conclusion": "success",
+      "started_at": "2026-11-17T03:41:43Z",
+      "completed_at": "2026-11-17T03:41:44Z"
+     }
+    ]
+   },
+   {
+    "name": "Rust core",
+    "conclusion": "skipped",
+    "created_at": "2026-11-17T03:41:47Z",
+    "started_at": "2026-11-17T03:41:47Z",
+    "completed_at": "2026-11-17T03:41:47Z",
+    "runner_name": null,
+    "run_attempt": 1,
+    "steps": []
+   }
+  ]
+ }
+}

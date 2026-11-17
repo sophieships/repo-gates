@@ -1197,5 +1197,69 @@ class MetricsGuard(RepoCase):
         self.assertIn("[metrics] removed from .repo-gates.toml", self.guard().out)
 
 
+class CiBudgetGuard(RepoCase):
+    guard = Guard.guard
+    adopted = Guard.adopted
+
+    CI_BUDGET ='[ci_budget]\nmin_runs = 10\n\n[ci_budget.jobs."ci.yml"]\n"changes" = 20\n"Rust core" = 184\n'
+
+    def test_lowering_or_adding_a_ci_budget_passes(self):
+        self.adopted(self.CI_BUDGET)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[ci_budget]\nmin_runs = 5\n\n'
+                                       '[ci_budget.jobs."ci.yml"]\n"changes" = 12\n"Rust core" = 184\n"e2e" = 300\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0, result.out)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
+    def test_a_raised_ci_budget_needs_ratchet_loosen(self):
+        self.adopted(self.CI_BUDGET)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n' + self.CI_BUDGET.replace("= 184", "= 240"))
+        self.commit()
+
+        refused = self.guard()
+        self.assertEqual(refused.code, 1)
+        self.assertIn("CI budget raised: ci.yml 'Rust core' 184 -> 240 s", refused.out)
+        self.assertIn("The `ratchet-loosen` label allows it", refused.out)
+
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_a_removed_ci_budget_or_a_raised_min_runs_needs_ratchet_loosen(self):
+        self.adopted(self.CI_BUDGET)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[ci_budget]\nmin_runs = 30\n\n'
+                                       '[ci_budget.jobs."ci.yml"]\n"Rust core" = 184\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("CI budget removed: ci.yml 'changes' (20 s)", result.out)
+        self.assertIn("ci_budget.min_runs raised: 10 -> 30", result.out)
+
+    def test_a_ci_budget_table_added_with_min_runs_above_the_default_needs_ratchet_loosen(self):
+        self.adopted("")
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[ci_budget]\nmin_runs = 500\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("ci_budget.min_runs raised: 10 -> 500", result.out)
+
+    def test_deleting_the_ci_budget_table_needs_ratchet_loosen_even_without_budgets(self):
+        # The default min_runs (10) is below 20, so deleting the table raises nothing.
+        self.adopted("[ci_budget]\nmin_runs = 20\n")
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("[ci_budget] removed", result.out)
+        self.assertNotIn("min_runs raised", result.out)
+
+
 if __name__ == "__main__":
     unittest.main()

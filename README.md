@@ -1,7 +1,7 @@
 # repo-gates
 
 Gates shared by sophieships repos: one implementation of the PR-size gate, the
-file-size cap, the architecture-metrics ratchet and a guard over their config. Each repo calls it from CI through the
+file-size cap, the architecture-metrics ratchet, a CI time audit and a guard over their config. Each repo calls it from CI through the
 composite action in this repository and from its local hooks through `uvx`. The design
 is in `/Users/sophie/agents/fleet/2026-10-21-pr-size-limit/plan.md`; how a repo adopts
 it is in [docs/adopting.md](docs/adopting.md).
@@ -183,6 +183,9 @@ unless the pull request has the `ratchet-loosen` label, when the change:
 - adds a `.gitattributes` rule (in any directory) that sets `size-class` other than
   `production`, `binary`, `-diff`, `linguist-generated`, `linguist-vendored` or
   `-size-cap`, directly or through an `[attr]` macro, even before any file matches it;
+- raises or removes a `[ci_budget]` job budget, raises `min_runs`, or deletes the
+  `[ci_budget]` table, whatever it held. Removing the budget of a job that no longer
+  runs counts too: the guard cannot tell a renamed job from a deleted one;
 - changes `version` in `.repo-gates.toml` or the workflow's
   `sophieships/repo-gates@<sha>` pin. A new pin is new rule code, and CI cannot check
   that the SHA is on repo-gates main, because the workflow token cannot read this
@@ -313,6 +316,62 @@ The guard does not judge the tools' own config files (`.knip.json`, `[tool.vultu
 or dependency sources (`file:` dependencies, `[tool.uv.sources]` paths, build hooks): a
 change to any of them shows in the pull request's diff, so review judges it.
 
+## `repo-gates ci-audit`: CI jobs stay inside their time budgets
+
+```
+repo-gates ci-audit --workflow ci.yml [--runs 150] [--event pull_request] [--update] [--report-issue TITLE]
+```
+
+It reads the last `--runs` completed runs of the workflow in the repository gh resolves
+(`GH_REPO` or the checkout), only those of `--event` when given, with every job and
+step: one API call for each run plus the paged run list. Each job that concluded
+success or failure is split into three parts:
+
+- wait: from the job's creation to its start, the time it queued for a runner;
+- setup: the steps whose name starts with one of the setup patterns (`SETUP_PATTERNS`
+  in `repo_gates/ci_audit.py`: `Set up job`, checkout, toolchain and install steps,
+  `Post ` steps, `Complete job` and the like, case-insensitive), plus any regex in
+  `setup_patterns`;
+- run: the rest of the job's duration.
+
+A job record that appears twice is counted once, keyed on name, start time and runner:
+a re-run lists the jobs it reused, and a run that completes while the list is paged can
+shift a run onto the next page. Job names are matched exactly, matrix suffix included.
+
+It prints one plain-text table, suitable for an issue body inside a code block: per job,
+the run count, wait, setup and run at p50 and p95, the median work time (setup + run),
+the budget and a status. All values are seconds; p50 is the median and p95 the nearest
+rank. Below the table it gives the whole-run wall time per event, p50 and p95, for
+first-attempt runs that ran a budgeted job (or any job, before the workflow has
+budgets); this line is information and never fails.
+
+The budget applies to the median of setup + run over the runs read. The runners of the
+adopting repos share one 6-core host, so one run's time varies 2–3 times with load; a
+per-run time limit would fail a job because the host was busy, and the median over
+many runs moves only when the job itself got slower. Wait is left out of the budget for
+the same reason. For each job with at least `min_runs` runs (default 10):
+
+- median work over its budget fails, naming the median, the budget and the job's three
+  slowest steps by median;
+- no budget fails, and tells the reader to run `repo-gates ci-audit --workflow ... --update`
+  and commit the result, so every new job gets a budget.
+
+A job with fewer runs is reported as `not enough runs` and passes. A budgeted job that
+no longer appears in any run is reported as `no longer runs` and passes.
+
+`--update` rewrites the workflow's budgets in `.repo-gates.toml`: a job with at least
+`min_runs` runs and no budget gets ceil(median × 1.25) seconds; an existing budget moves
+down to ceil(median × 1.25) when that is lower and otherwise stays; the budget of a job
+that no longer runs is removed. It never raises a budget: raising one is a manual edit,
+and the guard asks for `ratchet-loosen`. The rest of the file keeps its bytes, as with
+`file-size --ceilings`. It then judges the runs against the new budgets, so a job still
+over its budget still fails.
+
+`--report-issue TITLE`: when the audit fails (exit 1), it comments with the report on
+the open issue whose title is exactly TITLE, or opens one, adding the Actions run URL
+when it runs in Actions. A usage or environment error (exit 2) files nothing. The
+`ci-audit` composite action uses it (see [docs/adopting.md](docs/adopting.md#a-weekly-ci-time-audit)).
+
 ## Config: `.repo-gates.toml`
 
 ```toml
@@ -342,6 +401,14 @@ target = 0
 kind = "json"
 file = "knip.json"
 keys = ["ignore", "ignoreDependencies"]
+
+[ci_budget]               # optional: CI time budgets, see ci-audit above
+min_runs = 10             # a job with fewer runs in the audit is not judged
+setup_patterns = ["Run make bootstrap"]   # regexes added to the built-in setup steps
+
+[ci_budget.jobs."ci.yml"] # one table per workflow file: "job name" = seconds; written by --update
+"lint-and-test (3.11)" = 472
+"browser-e2e" = 332
 ```
 
 A missing file or key takes the default shown. An unknown key is an error. The
@@ -363,6 +430,12 @@ a merge whose second parent is the pull request's head commit. It works on GitHu
 on the self-hosted runners; both have python3 3.11 or newer and gh. The caller checks
 out with `fetch-depth: 0` and grants `contents: read`, `pull-requests: read` and
 `issues: read`. See [docs/adopting.md](docs/adopting.md).
+
+`ci-audit/action.yml` (`uses: sophieships/repo-gates/ci-audit@<sha>`) runs
+`repo-gates ci-audit --report-issue` the same way, from the action's own checkout with
+`python3 -P`. Inputs: `workflow`, `runs` (150), `event` (`pull_request`; empty for every
+event), `token` and `issue-title` (`CI over budget`). The step fails when the audit
+fails, after filing or commenting on the issue, and on exit 2 without filing.
 
 ## Development
 

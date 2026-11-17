@@ -1,4 +1,4 @@
-"""repo-gates: the PR-size gate, the file-size cap, the metrics ratchet and the guard over their config.
+"""repo-gates: the PR-size gate, the file-size cap, the metrics ratchet, the CI time audit and the guard over their config.
 
 Exit status: 0 the gate passed, 1 the gate failed, 2 a usage or environment error.
 """
@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import ceilings, config, file_size, gitio, guard, metrics, size
+from . import ceilings, ci_audit, config, file_size, gitio, guard, metrics, size
 from .gitio import GateError
 
 
@@ -44,6 +44,15 @@ def parser() -> argparse.ArgumentParser:
     msub.add_parser("tighten", help="move the baseline to every metric that improved")
     rec = msub.add_parser("record", help="store metrics measured outside CI, such as mutation scores")
     rec.add_argument("pairs", nargs="+", metavar="KEY=VALUE")
+
+    c = sub.add_parser("ci-audit", help="fail when a CI job's median work time is over its [ci_budget] budget")
+    c.add_argument("--workflow", required=True, help="workflow file name, e.g. ci.yml")
+    c.add_argument("--runs", type=int, default=150, help="how many of the latest completed runs to read")
+    c.add_argument("--event", help="only runs triggered by this event, e.g. pull_request")
+    c.add_argument("--update", action="store_true",
+                   help=f"rewrite the workflow's budgets in {config.PATH}: add missing ones, lower, never raise")
+    c.add_argument("--report-issue", metavar="TITLE",
+                   help="when the gate fails, comment on the open issue with this title or open one")
     return p
 
 
@@ -58,6 +67,8 @@ def run(args: argparse.Namespace) -> int:
             return file_size.run(before, None, config.load(None))
         base, head = (gitio.resolve(r) for r in args.range)
         return file_size.run(gitio.merge_base(base, head), head, config.load(head))
+    if args.command == "ci-audit":
+        return ci_audit.run(args.workflow, args.runs, args.event, args.update, args.report_issue)
     if args.command == "metrics":
         return metrics.run(args.metrics_command, config.load_worktree(),
                            out=getattr(args, "out", None), pairs=getattr(args, "pairs", None))

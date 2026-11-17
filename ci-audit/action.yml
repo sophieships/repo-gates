@@ -1,0 +1,36 @@
+name: repo-gates ci-audit
+description: Fail, and file or update an issue, when a CI job's median work time is over its [ci_budget] budget.
+inputs:
+  workflow:
+    description: Workflow file name to audit, e.g. ci.yml.
+    required: true
+  runs:
+    description: How many of the latest completed runs to read.
+    default: "150"
+  event:
+    description: Only runs of this event; empty for every event.
+    default: pull_request
+  token:
+    description: Token gh uses. The job needs actions read, contents read and issues write.
+    default: ${{ github.token }}
+  issue-title:
+    description: Title of the issue the audit opens, or comments on while it is open.
+    default: CI over budget
+runs:
+  using: composite
+  steps:
+    - name: CI time budget audit
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        # This file is in ci-audit/; the package is at the root of the action's checkout.
+        # -P keeps the working directory off sys.path, so a repo_gates package in the
+        # audited checkout cannot replace this one.
+        PYTHONPATH: ${{ github.action_path }}/..
+        WORKFLOW: ${{ inputs.workflow }}
+        RUNS: ${{ inputs.runs }}
+        EVENT: ${{ inputs.event }}
+        ISSUE_TITLE: ${{ inputs.issue-title }}
+      run: |
+        python3 -P -m repo_gates ci-audit --workflow "$WORKFLOW" --runs "$RUNS" ${EVENT:+--event "$EVENT"} --report-issue "$ISSUE_TITLE"

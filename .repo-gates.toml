@@ -1,0 +1,11 @@
+# repo-gates runs only its public-text check on itself.
+
+[public_text]
+allow = [
+  # The tests feed the check invented private details.
+  { path = "tests/test_public_text.py" },
+  # The README's pattern table names what each pattern matches.
+  { path = "README.md", line = '^\| `(agents|session)-path` \|' },
+  # The source of the session-path pattern contains the path it matches.
+  { path = "repo_gates/public_text.py", line = '^    "session-path": r"' },
+]

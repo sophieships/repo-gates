@@ -7,6 +7,7 @@ Compares head with merge-base(base, head). Loosening is any of:
   was none, whatever the ceilings say;
 - a ceiling added or raised: above the old ceiling, or, when there was none, above the
   larger of the cap and the file's size at the merge base, whatever the allowances say;
+- a [public_text] allow entry added, or a [public_text.patterns] pattern changed or removed;
 - a file renamed onto a path that has a ceiling, new or old;
 - a file whose allowance was removed, or a renamed file, that may grow larger under
   head's limit for its head path than under the merge base's limit for its old path.
@@ -23,7 +24,7 @@ Compares head with merge-base(base, head). Loosening is any of:
   -diff, linguist-generated, linguist-vendored or -size-cap, directly or through an
   [attr] macro, which also catches a rule written before the files it will cover;
 - a change to `version` or to the workflow's `sophieships/repo-gates@<sha>` pin: a new
-  pin is new rule code, and CI cannot check that the SHA is on repo-gates main;
+  pin is new rule code, and the guard does not check that the SHA is on repo-gates main;
 - fewer repo-gates steps in .github/workflows than before, or any other edit inside a
   repo-gates step (an added `if:` or `continue-on-error:`, for example). A step runs
   from its `- ` line to the next line at the same indentation or less; blank and
@@ -54,7 +55,7 @@ from .config import Config
 
 LABEL = "ratchet-loosen"
 ACTION = "sophieships/repo-gates"
-USES = re.compile(r"^\s*(?:-\s*)?uses:\s*[\"']?sophieships/repo-gates@([^\s\"'#]+)", re.MULTILINE)
+USES = re.compile(r"^\s*(?:-\s*)?uses:\s*[\"']?sophieships/repo-gates(?:/[\w.-]+)*@([^\s\"'#]+)", re.MULTILINE)
 WORKFLOW = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$")
 LOOSE_STATES = {
     ("binary", "set"),
@@ -85,6 +86,13 @@ def config_loosenings(old: Config, new: Config, merge_base: str) -> list[str]:
                   else max(file_size.CAP, gitio.blob_size(merge_base, path) or 0))
         if after > before:
             found.append(f"file limit raised: {path} {before:,} -> {after:,} bytes (ceiling)")
+    for entry in sorted(set(new.public_text.allow) - set(old.public_text.allow), key=repr):
+        found.append(f"public-text allow added: path {entry.path or 'any'}, line {entry.line or 'any'}")
+    for name, pattern in sorted(old.public_text.patterns.items()):
+        if name not in new.public_text.patterns:
+            found.append(f"public-text pattern removed: {name}")
+        elif new.public_text.patterns[name] != pattern:
+            found.append(f"public-text pattern changed: {name}")
     return found
 
 

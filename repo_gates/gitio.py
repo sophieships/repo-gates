@@ -63,6 +63,11 @@ def merge_base(base: str, head: str) -> str:
     return proc.stdout.strip()
 
 
+def inside_work_tree() -> bool:
+    proc = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True)
+    return proc.returncode == 0 and proc.stdout.strip() == "true"
+
+
 def has_head() -> bool:
     return subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], capture_output=True).returncode == 0
 

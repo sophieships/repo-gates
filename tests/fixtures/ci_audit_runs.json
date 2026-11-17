@@ -45,7 +45,7 @@
     "created_at": "2026-11-17T04:27:05Z",
     "started_at": "2026-11-17T04:27:07Z",
     "completed_at": "2026-11-17T04:27:15Z",
-    "runner_name": "sophie-ubuntu-vocal-light-3",
+    "runner_name": "build-host-vocal-light-3",
     "run_attempt": 1,
     "steps": [
      {
@@ -104,7 +104,7 @@
     "created_at": "2026-11-17T04:24:38Z",
     "started_at": "2026-11-17T04:24:40Z",
     "completed_at": "2026-11-17T04:24:48Z",
-    "runner_name": "sophie-ubuntu-vocal-light-1",
+    "runner_name": "build-host-vocal-light-1",
     "run_attempt": 1,
     "steps": [
      {
@@ -163,7 +163,7 @@
     "created_at": "2026-11-17T03:45:04Z",
     "started_at": "2026-11-17T03:45:06Z",
     "completed_at": "2026-11-17T03:45:12Z",
-    "runner_name": "sophie-ubuntu-vocal-light-3",
+    "runner_name": "build-host-vocal-light-3",
     "run_attempt": 1,
     "steps": [
      {
@@ -210,7 +210,7 @@
     "created_at": "2026-11-17T03:45:13Z",
     "started_at": "2026-11-17T03:45:14Z",
     "completed_at": "2026-11-17T03:47:41Z",
-    "runner_name": "sophie-ubuntu-vocal-4",
+    "runner_name": "build-host-vocal-4",
     "run_attempt": 1,
     "steps": [
      {
@@ -293,7 +293,7 @@
     "created_at": "2026-11-17T03:53:38Z",
     "started_at": "2026-11-17T03:45:14Z",
     "completed_at": "2026-11-17T03:47:41Z",
-    "runner_name": "sophie-ubuntu-vocal-4",
+    "runner_name": "build-host-vocal-4",
     "run_attempt": 2,
     "steps": [
      {
@@ -376,7 +376,7 @@
     "created_at": "2026-11-17T03:53:38Z",
     "started_at": "2026-11-17T03:45:06Z",
     "completed_at": "2026-11-17T03:45:12Z",
-    "runner_name": "sophie-ubuntu-vocal-light-3",
+    "runner_name": "build-host-vocal-light-3",
     "run_attempt": 2,
     "steps": [
      {
@@ -425,7 +425,7 @@
     "created_at": "2026-11-17T03:41:22Z",
     "started_at": "2026-11-17T03:41:39Z",
     "completed_at": "2026-11-17T03:41:46Z",
-    "runner_name": "sophie-ubuntu-vocal-light-3",
+    "runner_name": "build-host-vocal-light-3",
     "run_attempt": 1,
     "steps": [
      {

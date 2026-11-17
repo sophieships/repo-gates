@@ -57,7 +57,7 @@ generated file takes linguist-generated in .gitattributes instead. Do not use
 A file that is one unit, where every part changes for the same reason and a split would
 scatter it, may instead get an entry under [file_size.allowances] in .repo-gates.toml of
 at most {ALLOWANCE_MAX:,} bytes. Say in the pull request why it is one unit. CI refuses
-the pull request until Sophie applies the ratchet-loosen label."""
+the pull request until the repository owner applies the ratchet-loosen label."""
 
 
 def changed_paths(before: str, after: str | None) -> list[tuple[str, str]]:

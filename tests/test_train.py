@@ -26,6 +26,7 @@ class Forge:
         self.refused: dict[int, int] = {}  # pull request -> HTTP status of its merge call
         self.recomputing: dict[int, int] = {}  # pull request -> merge calls GitHub answers 405 first
         self.unlisted_polls = 0  # how many listings a new run stays out of
+        self.listing_lags = False  # the issue listing still shows merged pull requests
         self.finishing: tuple[int, str] | None = None  # listings until the newest run completes, its conclusion
         self.sleeps = 0
         self.writes: list[tuple[str, str]] = []
@@ -132,7 +133,7 @@ class Forge:
         if parts[0] == "commits":
             return self._commit(path.removeprefix("commits/"))
         if path == "issues":
-            numbers = [n for n, p in self.pulls.items() if fields["labels"] in p["labels"] and not p["merged_head"]]
+            numbers = [n for n, p in self.pulls.items() if fields["labels"] in p["labels"] and (self.listing_lags or not p["merged_head"])]
             return [{"number": 1}, *({"number": n, "pull_request": {}} for n in numbers)]
         if parts[0] == "pulls" and method == "GET":
             return self._pull(int(parts[1]))
@@ -446,6 +447,18 @@ class Train(RepoCase):
         self.assertEqual(self.forge.sleeps, 2)
         self.assertNotIn(5, self.forge.comments)
         self.assertEqual(len(self.forge.runs), 1)
+
+    def test_a_landed_pull_request_the_listing_still_shows_is_left_alone(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.finish("success")
+        self.forge.listing_lags = True
+
+        self.advance()
+
+        self.assertEqual(self.merged(), [3])
+        self.assertNotIn(3, self.forge.comments)
+        self.assertEqual(self.trains(), [])
 
     def test_a_call_told_to_wait_lands_the_run_that_completes_meanwhile(self):
         self.pull(3, {"three.txt": "3\n"})

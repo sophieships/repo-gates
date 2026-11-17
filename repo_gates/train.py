@@ -46,6 +46,7 @@ MERGE_MESSAGE = "Merge pull request #{number} into the merge train"
 MEMBER = re.compile(r"^Merge pull request #(\d+) into the merge train")
 RUN_POLLS = 12  # a dispatched run is listed within seconds; wait up to a minute for it
 RUN_POLL_SECONDS = 5
+MERGE_TRIES = 6  # GitHub answers 405 while it recomputes mergeability after the merge before
 
 
 @dataclass(frozen=True)
@@ -174,6 +175,17 @@ def _members(branch: str, tip: str) -> list[Member]:
     return members
 
 
+def _merge(member: Member) -> None:
+    for attempt in range(1, MERGE_TRIES + 1):
+        try:
+            api(f"pulls/{member.number}/merge", "PUT", {"merge_method": "merge", "sha": member.head})
+            return
+        except ApiError as exc:
+            if exc.status != 405 or attempt == MERGE_TRIES:
+                raise
+            time.sleep(RUN_POLL_SECONDS)
+
+
 def _assemble(settings: Settings, default: str) -> bool:
     """Build and dispatch the next train. Returns whether to look again: true when
     nothing was dispatched but the queue changed."""
@@ -238,7 +250,7 @@ def _land(settings: Settings, default: str, members: list[Member], run: dict) ->
         if _tree(default) != member.tree_before:
             return stop(f"`{default}` moved while the train ran.")
         try:
-            api(f"pulls/{member.number}/merge", "PUT", {"merge_method": "merge", "sha": member.head})
+            _merge(member)
         except ApiError as exc:
             waiting.pop(0)
             _eject(pull, settings, f"the train's run passed ({run['html_url']}) but GitHub refused the merge: {exc}")

@@ -24,6 +24,7 @@ class Forge:
         self.comments: dict[int, list[str]] = {}
         self.statuses: dict[str, dict] = {}
         self.refused: dict[int, int] = {}  # pull request -> HTTP status of its merge call
+        self.recomputing: dict[int, int] = {}  # pull request -> merge calls GitHub answers 405 first
         self.unlisted_polls = 0  # how many listings a new run stays out of
         self.sleeps = 0
         self.writes: list[tuple[str, str]] = []
@@ -138,6 +139,9 @@ class Forge:
             number = int(parts[1])
             if number in self.refused:
                 raise GateError(f"gh api  failed: gh: Merging is blocked (HTTP {self.refused[number]})")
+            if self.recomputing.get(number):
+                self.recomputing[number] -= 1
+                raise GateError("gh api  failed: gh: Base branch was modified. Review and try the merge again. (HTTP 405)")
             assert fields == {"merge_method": "merge", "sha": self.head(number)}, fields
             self.merge_pull(number)
             return {"merged": True}
@@ -422,6 +426,20 @@ class Train(RepoCase):
         self.assertEqual(self.run_branches(), [train, "main"])
         self.assertEqual(self.forge.statuses, {})
         self.assertEqual(self.trains(), [])
+
+    def test_a_merge_github_is_not_ready_for_is_tried_again(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"})
+        self.advance()
+        self.forge.finish("success")
+        self.forge.recomputing[5] = 2
+
+        self.advance()
+
+        self.assertEqual(self.merged(), [3, 5])
+        self.assertEqual(self.forge.sleeps, 2)
+        self.assertNotIn(5, self.forge.comments)
+        self.assertEqual(len(self.forge.runs), 1)
 
     def test_a_run_that_is_listed_late_is_not_dispatched_twice(self):
         self.pull(3, {"three.txt": "3\n"})

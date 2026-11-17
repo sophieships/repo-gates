@@ -192,7 +192,10 @@ def report(workflow: str, runs: list, jobs: dict[str, Samples], budgets: dict[st
 
 def report_issue(title: str, text: str) -> None:
     """Comment on the open issue titled title, or open one, with text in a code block."""
-    body = f"```\n{text}\n```"
+    # Job and step names come from workflow files; a fence longer than any run of
+    # backticks in them keeps the whole report inside the block.
+    fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", text)), default=0))
+    body = f"{fence}\n{text}\n{fence}"
     if all(os.environ.get(v) for v in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID")):
         body += (f"\n\nRun: {os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
                  f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")

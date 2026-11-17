@@ -91,13 +91,14 @@ def config_loosenings(old: Config, new: Config, merge_base: str) -> list[str]:
 def ci_budget_loosenings(old: Config, new: Config) -> list[str]:
     """A CI budget raised or removed, min_runs raised (fewer jobs judged), or the
     [ci_budget] table removed. Adding a budget or lowering one tightens."""
-    if old.ci_budget is None:
-        return []
-    found = [] if new.ci_budget is not None else ["[ci_budget] removed"]
+    found = ["[ci_budget] removed"] if old.ci_budget is not None and new.ci_budget is None else []
+    # Without the table the audit runs with the defaults, so a table added with a higher
+    # min_runs judges fewer jobs than before.
+    before_budget = old.ci_budget or config_module.CiBudget()
     after = new.ci_budget or config_module.CiBudget()
-    if after.min_runs > old.ci_budget.min_runs:
-        found.append(f"ci_budget.min_runs raised: {old.ci_budget.min_runs} -> {after.min_runs}")
-    for workflow, budgets in sorted(old.ci_budget.jobs.items()):
+    if after.min_runs > before_budget.min_runs:
+        found.append(f"ci_budget.min_runs raised: {before_budget.min_runs} -> {after.min_runs}")
+    for workflow, budgets in sorted(before_budget.jobs.items()):
         now = after.jobs.get(workflow, {})
         for job, before in sorted(budgets.items()):
             if job not in now:

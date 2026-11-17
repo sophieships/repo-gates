@@ -209,6 +209,22 @@ class CiAudit(RepoCase):
         self.assertIn("Run: https://github.com/sophieships/app/actions/runs/99", comment[4])
         self.assertTrue(result.out.endswith("Commented on issue #12.\n"))
 
+    def test_backticks_in_a_job_name_stay_inside_the_issues_code_block(self):
+        github = FakeActions()
+        for jobs in list(FIXTURE["jobs"].values()):
+            for job in jobs:
+                if job["name"] == "changes":
+                    self.addCleanup(job.__setitem__, "name", "changes")
+                    job["name"] = "changes ``` @someone"
+
+        self.audit("[ci_budget]\nmin_runs = 2\n", "--report-issue", "CI over budget", github=github)
+
+        (_, create) = github.issue_calls()
+        body = create[5]
+        self.assertTrue(body.startswith("````\nci-audit ci.yml"))
+        self.assertIn("changes ``` @someone", body)
+        self.assertTrue(body.endswith("\n````"))
+
     def test_a_passing_audit_or_a_usage_error_files_nothing(self):
         github = FakeActions()
         passed = self.audit("", "--report-issue", "CI over budget", github=github)

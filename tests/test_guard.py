@@ -1238,6 +1238,16 @@ class CiBudgetGuard(RepoCase):
         self.assertIn("CI budget removed: ci.yml 'changes' (20 s)", result.out)
         self.assertIn("ci_budget.min_runs raised: 10 -> 30", result.out)
 
+    def test_a_ci_budget_table_added_with_min_runs_above_the_default_needs_ratchet_loosen(self):
+        self.adopted("")
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[ci_budget]\nmin_runs = 500\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("ci_budget.min_runs raised: 10 -> 500", result.out)
+
     def test_deleting_the_ci_budget_table_needs_ratchet_loosen_even_without_budgets(self):
         # The default min_runs (10) is below 20, so deleting the table raises nothing.
         self.adopted("[ci_budget]\nmin_runs = 20\n")

@@ -54,6 +54,58 @@ g = grimp.build_graph(sys.argv[1], include_external_packages=False, cache_dir=No
 print(json.dumps({m: sorted(g.find_modules_directly_imported_by(m)) for m in sorted(g.modules)}))
 """
 
+# The annotated class-body names, as JSON [path, line, name], of each class under the
+# vulture paths that inherits from a named base. A base is matched as written (Page[Item]
+# as Page); one that is not named leads, by its last dotted part, to the classes of that
+# name under the paths and their bases. A ClassVar is not a field. It runs in the
+# repository's Python, which parses the syntax vulture parsed, and finds files as vulture
+# 2.14 does.
+FIELDS_SCRIPT = """\
+import ast, json, pathlib, sys, tokenize
+named, paths = json.loads(sys.argv[1])
+def dotted(node):
+    if isinstance(node, ast.Subscript):
+        node = node.value
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else None
+def classvar(annotation):
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        name = annotation.value.split("[")[0].strip()
+    else:
+        name = dotted(annotation) or ""
+    return name.rsplit(".", 1)[-1] == "ClassVar"
+files = []
+for path in map(pathlib.Path, paths):
+    path = path.resolve()
+    files += [path] if path.is_file() else sorted(path.rglob("*.py"))
+classes, fields = {}, []
+for file in files:
+    with tokenize.open(file) as f:
+        tree = ast.parse(f.read(), str(file))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            bases = [b for b in map(dotted, node.bases) if b]
+            classes.setdefault(node.name, []).extend(bases)
+            fields += [(bases, str(file.resolve()), s.lineno, s.target.id) for s in node.body
+                       if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)
+                       and not classvar(s.annotation)]
+def inherits(bases, seen):
+    for base in bases:
+        if base in named:
+            return True
+        local = base.rsplit(".", 1)[-1]
+        if local not in seen:
+            seen.add(local)
+            if inherits(classes.get(local, ()), seen):
+                return True
+    return False
+print(json.dumps([field for bases, *field in fields if inherits(bases, set())]))
+"""
+VULTURE_VARIABLE = re.compile(r"^(.+):(\d+): unused variable '([^']+)' \(")
+
 
 # madge reads imports through precinct and drops those of a file it cannot parse. precinct
 # reports a .js file it cannot parse only under NODE_DEBUG=precinct; for .ts and .tsx the
@@ -180,8 +232,13 @@ class Measurer:
                 self._cycles[key] = cycle_counts(import_graph(tool, self._graph_json(metric, cwd)))
             return self._cycles[key][options["count"]]
         if tool == "vulture":
-            return vulture_findings(run_tool("vulture", self._vulture_cmd(metric, cwd), cwd, ok_codes=(0, 3),
-                                             silent=True))
+            out = run_tool("vulture", self._vulture_cmd(metric, cwd), cwd, ok_codes=(0, 3), silent=True)
+            if "ignore_field_bases" in options:
+                args = json.dumps([options["ignore_field_bases"], options["paths"]])
+                fields = tool_json("ignore_field_bases",
+                                   run_tool("ignore_field_bases", python("-c", FIELDS_SCRIPT, args), cwd, silent=True))
+                out = without_fields(out, cwd, {tuple(field) for field in fields})
+            return vulture_findings(out)
         if tool == "jscpd":
             tokens, percent = self._jscpd(metric, cwd)
             if "percent" in options:
@@ -246,6 +303,14 @@ class Measurer:
 def vulture_findings(out: str) -> int:
     """vulture prints one finding per line."""
     return len([line for line in out.splitlines() if line.strip()])
+
+
+def without_fields(out: str, cwd: Path, fields: set[tuple[str, int, str]]) -> str:
+    """vulture's report without each unused variable that is one of fields, given as
+    (resolved path, line, name); vulture prints a path relative to its cwd."""
+    return "\n".join(line for line in out.splitlines()
+                     if not ((m := VULTURE_VARIABLE.match(line))
+                             and (str((cwd / m[1]).resolve()), int(m[2]), m[3]) in fields))
 
 
 def jscpd_totals(report: str) -> tuple[int, float]:

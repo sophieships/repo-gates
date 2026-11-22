@@ -727,6 +727,75 @@ class VultureDecorators(RepoCase):
         self.assertIn("ignore_decorators must be a list of strings", result.err)
 
 
+# Reports, in vulture 2.14's words, every indented def as an unused method and every
+# indented name followed by ":" or "=" as an unused variable.
+FIELD_VULTURE = r"""import os, re, sys
+found = 0
+for top in sys.argv[1:sys.argv.index("--min-confidence")]:
+    for name in sorted(os.listdir(top)):
+        path = os.path.join(top, name)
+        with open(path) as f:
+            lines = f.read().splitlines()
+        for i, line in enumerate(lines, 1):
+            method, variable = re.match(r"\s+def (\w+)", line), re.match(r"\s+(\w+) *[:=]", line)
+            if method or variable:
+                kind = "method" if method else "variable"
+                print(f"{path}:{i}: unused {kind} '{(method or variable)[1]}' (60% confidence)")
+                found += 1
+sys.exit(3 if found else 0)
+"""
+
+
+class VultureFieldBases(RepoCase):
+    def setUp(self):
+        super().setUp()
+        self._site = tempfile.TemporaryDirectory()
+        os.makedirs(os.path.join(self._site.name, "vulture"))
+        with open(os.path.join(self._site.name, "vulture", "__main__.py"), "w") as f:
+            f.write(FIELD_VULTURE)
+
+    def tearDown(self):
+        self._site.cleanup()
+        super().tearDown()
+
+    def measure(self, option: str):
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\n[metrics.metric."dead"]\n'
+                                       f'tool = "vulture"\npaths = ["app"]\n{option}')
+        self.commit()
+        with mock.patch.object(metrics, "PYTHON", (sys.executable,)), \
+                mock.patch.dict(os.environ, {"PYTHONPATH": self._site.name}):
+            return self.cli("metrics", "measure")
+
+    def test_a_field_of_a_class_under_a_named_base_is_not_a_finding(self):
+        self.write("app/base.py", "from pydantic import BaseModel\n\n\n"
+                                  "class Page(BaseModel):\n    total: int\n\n\n"
+                                  'class Closed(BaseModel):\n    model_config = {"extra": "forbid"}\n')
+        self.write("app/runs.py", "from typing import ClassVar\n\nimport pydantic\n\nfrom app.base import Closed, Page\n\n\n"
+                                  "class RunRead(Closed):\n    name: str\n    kinds: ClassVar[tuple[str, ...]] = ()\n\n"
+                                  "    def label(self):\n        return self.name\n\n\n"
+                                  "class RunPage(Page[RunRead]):\n    items: list[RunRead]\n\n\n"
+                                  "class RunDetail(RunRead):\n    note: str\n\n\n"
+                                  "class Legacy(pydantic.BaseModel):\n    code: int\n\n\n"
+                                  "class Plain:\n    name: str\n")
+        # Nine findings. The model_config assignment, the ClassVar, the method and the
+        # name of Plain stay; "BaseModel" does not match a base written pydantic.BaseModel.
+        for option, count in (("", 9),
+                              ('ignore_field_bases = ["Closed"]\n', 7),
+                              ('ignore_field_bases = ["BaseModel"]\n', 5),
+                              ('ignore_field_bases = ["BaseModel", "pydantic.BaseModel"]\n', 4)):
+            with self.subTest(option=option):
+                result = self.measure(option)
+
+                self.assertEqual(result.code, 0, result.err)
+                self.assertEqual(json.loads(result.out)["metrics"], {"dead": count})
+
+    def test_ignore_field_bases_given_as_one_string_is_a_config_error(self):
+        result = self.measure('ignore_field_bases = "BaseModel"\n')
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("ignore_field_bases must be a list of strings", result.err)
+
+
 # As precinct 12.3.2: a .js file it cannot parse is logged under NODE_DEBUG=precinct and
 # yields no imports; the detective of a .ts or .tsx file throws instead.
 FAKE_PRECINCT = r"""const fs = require("fs"), debug = require("util").debuglog("precinct");

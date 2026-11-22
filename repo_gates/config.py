@@ -59,7 +59,7 @@ class UnknownKeyError(GateError):
 # Each metric tool and ignore-list kind: (required keys, optional keys) besides the common ones.
 METRIC_TOOLS = {
     "grimp": ({"package", "count"}, {"cwd"}),
-    "vulture": ({"paths"}, {"cwd", "min_confidence", "whitelist", "ignore_decorators"}),
+    "vulture": ({"paths"}, {"cwd", "min_confidence", "whitelist", "ignore_decorators", "ignore_field_bases"}),
     "jscpd": ({"paths", "format"}, {"cwd", "ignore", "percent"}),
     "madge": ({"root"}, {"cwd", "extensions", "ts_config", "count"}),
     "knip": (set(), {"cwd"}),
@@ -71,7 +71,8 @@ IGNORE_KINDS = {
     "json": ({"file", "keys"}, set()),
     "pattern": ({"file", "pattern"}, set()),
 }
-OPTION_TYPES = {"paths": list, "keys": list, "ignore_decorators": list, "min_confidence": int}
+OPTION_TYPES = {"paths": list, "keys": list, "ignore_decorators": list, "ignore_field_bases": list,
+                "min_confidence": int}
 CYCLE_COUNTS = ("cycles", "modules", "edges")
 DIRECTIONS = ("lower", "higher")
 

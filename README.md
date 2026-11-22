@@ -237,7 +237,7 @@ is a config error.
 | `tool` | Counts | Keys (required, then optional) |
 |---|---|---|
 | `grimp` | import cycles in a Python package, by `count` (below) | `package`, `count`; `cwd` |
-| `vulture` | findings | `paths`; `cwd`, `min_confidence` (60), `whitelist`, `ignore_decorators` (functions and classes under these decorators, such as `"@cli.command"`, are not findings) |
+| `vulture` | findings | `paths`; `cwd`, `min_confidence` (60), `whitelist`, `ignore_decorators` (functions and classes under these decorators, such as `"@cli.command"`, are not findings), `ignore_field_bases` (fields of classes that inherit from these bases, such as `"BaseModel"`, are not findings; below) |
 | `jscpd` | duplicated tokens (strict mode, 50 tokens, 5 lines; files up to 100,000,000 lines or 10 GB) | `paths`, `format`; `cwd`, `ignore`, `percent` (a detail key for the percentage) |
 | `madge` | import cycles under a JavaScript or TypeScript `root`, by `count` (below) | `root`; `count` (`cycles`), `cwd`, `extensions` (`ts,tsx`), `ts_config` |
 | `knip` | unused files plus every issue entry in knip 5's or 6's JSON report, each enum or class member counted once; a row's `file` and `owners` are not issues | `cwd` |
@@ -267,6 +267,18 @@ from its graph, which can hide a cycle. repo-gates runs madge with
 `--require` preload placed first in `NODE_OPTIONS` that names a `.ts` or `.tsx` file whose
 parser threw. The preload says when it has wrapped precinct; a run where it did not (one
 that loads precinct through an ESM import or by path) is an error.
+
+`ignore_field_bases` is for a framework that reads a model's fields itself, such as
+pydantic serialising a response model: vulture counts a field no code reads by name. An
+unused variable is then not a finding when it is an annotated name, other than a
+`ClassVar`, in the body of a class under `paths` that inherits from one of the bases.
+A base is matched as written in the source, without its subscript: `"BaseModel"`
+matches `class Run(BaseModel)` and `class Page(BaseModel, Generic[T])` but not
+`class Run(pydantic.BaseModel)`, which `"pydantic.BaseModel"` matches. A base that is
+not named leads, by its last dotted part, to every class of that name under `paths`,
+so a subclass of a subclass inherits too. A field of the same name in another class
+still counts, and so does every other kind of finding. repo-gates finds the fields with
+the repository's Python, as it runs vulture.
 
 Every metric also takes `direction` (`lower`, the default, or `higher`) and `target`.
 An ignore list is counted by `kind`: `lines` (non-blank lines not starting with `#`),

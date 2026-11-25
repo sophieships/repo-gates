@@ -21,6 +21,8 @@ step is finished by the next one:
   merge the default branch's tree must equal the train's tree before that member, and
   after it the train's tree with that member, so what lands is what the run tested.
   The default branch's new head gets a `merge train` commit status that links the run.
+- The run did not succeed but its check passed on the train's tip (a job after the
+  check failed, such as the one that calls the train again): land as above.
 - The run failed: a train of one loses the label and gets a comment. A larger train
   gets `queue-suspect` on every member, and suspects then ride one per train, so the
   pull request that fails alone is the one removed.
@@ -306,6 +308,9 @@ def _settle(settings: Settings, default: str, branch: str, tip: str) -> bool:
             return False
         members = _members(branch, tip)
         if run["conclusion"] == "success":
+            _land(settings, default, members, run)
+        elif _passed(tip, settings.check):
+            print(f"Run {run['html_url']} is {run['conclusion']}, but `{settings.check}` passed on the train's tip.")
             _land(settings, default, members, run)
         elif run["conclusion"] in ("cancelled", "skipped"):
             print(f"Run {run['html_url']} was {run['conclusion']}; {_numbers(members)} stays queued.")

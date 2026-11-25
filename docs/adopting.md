@@ -493,8 +493,8 @@ would run it a second time.
 6. A check that asks "did CI pass on this commit of the default branch" (a publish
    script, a deploy gate) also accepts the `merge train` commit status: the commits
    the train lands have that status and no run of their own.
-7. Until Sophie adds a rule that only the train may merge, a direct merge still
-   works and still gets the default branch's own run.
+7. Until the repository has a rule that only the train may merge, a direct merge
+   still works and still gets the default branch's own run.
 
 A pull request that changes a workflow file may be refused by GitHub when the train
 merges it with the workflow's token; the train then removes it from the queue with

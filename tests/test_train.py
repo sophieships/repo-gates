@@ -52,11 +52,15 @@ class Forge:
         return pull["merged_head"] or self.git("rev-parse", pull["branch"])
 
     def finish(self, conclusion: str, backend_runner: str | None = "runner-1") -> None:
-        self.runs[-1].update(status="completed", conclusion=conclusion, jobs=[
+        """Complete the newest run; its `CI success` check run on the train's tip ends the same way."""
+        run = self.runs[-1]
+        run.update(status="completed", conclusion=conclusion, jobs=[
             {"name": "Frontend", "conclusion": "success", "runner_name": "runner-2"},
             {"name": "Backend", "conclusion": conclusion, "runner_name": backend_runner},
             {"name": "CI success", "conclusion": conclusion, "runner_name": "runner-2"},
         ])
+        self.checks.setdefault(run["head_sha"], []).append(
+            {"id": sum(len(r) for r in self.checks.values()) + 1, "status": "completed", "conclusion": conclusion})
 
     def merge(self, base: str, head: str, message: str) -> str | None:
         """Merge head into the branch base without a checkout; None when base has it."""
@@ -400,6 +404,23 @@ class Train(RepoCase):
         self.assertNotIn(3, self.forge.comments)
         self.assertEqual([run["status"] for run in self.forge.runs], ["completed", "queued"])
         self.assertIn(f"No runner picked up the failed jobs of {RUN_URL.format(1)}; #3 stays queued.", result.out)
+
+    def test_a_run_that_failed_only_after_its_check_passed_lands(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        tested = self.sha(f"{self.trains()[0]}^{{tree}}")
+        self.forge.finish("success")
+        self.forge.runs[-1]["conclusion"] = "failure"
+        self.forge.runs[-1]["jobs"].append({"name": "Advance the train", "conclusion": "failure", "runner_name": "runner-2"})
+
+        result = self.advance()
+
+        self.assertEqual(self.merged(), [3])
+        self.assertEqual(self.sha("main^{tree}"), tested)
+        self.assertNotIn(3, self.forge.comments)
+        self.assertEqual(self.trains(), [])
+        self.assertIn(f"Run {RUN_URL.format(1)} is failure, but `CI success` passed on the train's tip.", result.out)
+        self.assertIn(f"Landed #3 on main: the tree run {RUN_URL.format(1)} tested.", result.out)
 
     def test_a_call_that_died_between_two_merges_is_finished_by_the_next(self):
         self.pull(3, {"three.txt": "3\n"})

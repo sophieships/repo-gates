@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -46,20 +47,31 @@ class PullRequest:
     closing_issues: tuple[Issue, ...]
 
 
+# gh's messages for a request that never left the machine: a DNS failure, a refused or
+# failed TCP connection, a TLS handshake that timed out. Repeating such a call cannot
+# apply a write twice, so every method is retried.
+UNSENT = re.compile(r"error connecting to |dial tcp |TLS handshake timeout")
+RETRY_SECONDS = (2, 5, 10)  # waits before each retry of an unsent call
+
+
 def gh(*args: str) -> str:
     """Run gh and return stdout. This is the only place the package calls gh."""
-    try:
-        proc = subprocess.run(["gh", *args], capture_output=True, text=True)
-    except FileNotFoundError as exc:
-        raise GateError("gh is not installed; the gate reads labels with the gh CLI") from exc
-    if proc.returncode:
-        raise GateError(
-            f"gh {args[0]} {args[1] if len(args) > 1 else ''} failed: {proc.stderr.strip()}\n"
-            "In Actions, give the job permissions contents: read, pull-requests: read and "
-            "issues: read (ci-audit: actions: read and issues: write), and pass GH_TOKEN. "
-            "Locally, run gh auth login."
-        )
-    return proc.stdout
+    for wait in (*RETRY_SECONDS, None):
+        try:
+            proc = subprocess.run(["gh", *args], capture_output=True, text=True)
+        except FileNotFoundError as exc:
+            raise GateError("gh is not installed; the gate reads labels with the gh CLI") from exc
+        if not proc.returncode:
+            return proc.stdout
+        if wait is None or not UNSENT.search(proc.stderr):
+            break
+        time.sleep(wait)
+    raise GateError(
+        f"gh {args[0]} {args[1] if len(args) > 1 else ''} failed: {proc.stderr.strip()}\n"
+        "In Actions, give the job permissions contents: read, pull-requests: read and "
+        "issues: read (ci-audit: actions: read and issues: write), and pass GH_TOKEN. "
+        "Locally, run gh auth login."
+    )
 
 
 class ApiError(GateError):

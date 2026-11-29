@@ -483,21 +483,36 @@ class Train(RepoCase):
 
     def test_a_merge_refused_after_a_landing_starts_a_full_run_on_main(self):
         self.pull(3, {"three.txt": "3\n"})
-        self.pull(5, {"five.txt": "5\n"})
-        self.advance()
+        self.pull(5, {"five.txt": "5\n"}, author="dependabot[bot]")
+        routing = ("--hosted-authors", "dependabot[bot]", "--hosted-input", "use_hosted")
+        self.advance(*routing)
         train = self.trains()[0]
         self.forge.finish("success")
         self.forge.refused[5] = 405
 
-        self.advance()
+        self.advance(*routing)
 
         self.assertEqual(self.merged(), [3])
         self.assertEqual(self.forge.pulls[5]["labels"], set())
         self.assertIn("GitHub refused the merge", self.forge.comments[5][0])
         self.assertIn("Merging is blocked (HTTP 405)", self.forge.comments[5][0])
         self.assertEqual(self.run_branches(), [train, "main"])
+        self.assertEqual(self.forge.dispatches[-1], {"ref": "main", "inputs[use_hosted]": "false"})
         self.assertEqual(self.forge.statuses, {})
         self.assertEqual(self.trains(), [])
+
+    def test_partial_landing_requests_hosted_recovery_for_a_listed_author_that_landed(self):
+        self.pull(3, {"three.txt": "3\n"}, author="dependabot[bot]")
+        self.pull(5, {"five.txt": "5\n"})
+        routing = ("--hosted-authors", "dependabot[bot]", "--hosted-input", "use_hosted")
+        self.advance(*routing)
+        self.forge.finish("success")
+        self.forge.refused[5] = 405
+
+        self.advance(*routing)
+
+        self.assertEqual(self.merged(), [3])
+        self.assertEqual(self.forge.dispatches[-1], {"ref": "main", "inputs[use_hosted]": "true"})
 
     def test_a_merge_github_is_not_ready_for_is_tried_again(self):
         self.pull(3, {"three.txt": "3\n"})

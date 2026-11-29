@@ -583,8 +583,8 @@ with:
 request author logins. `hosted-input` (`--hosted-input`) names a boolean input declared
 by the CI workflow. Each batch dispatch, including a redispatch or retry, sends `true`
 when any member has a listed author and `false` otherwise. If either setting is empty,
-the train omits the input. The recovery dispatch on the default branch uses the
-workflow's input default.
+the train omits the input. If a partial landing triggers CI on the default branch,
+the train checks the authors of the members that landed.
 
 Declare the input on the default branch before enabling the settings. Use it in
 `runs-on` for each job that runs batch code. This example also routes Dependabot and
@@ -607,6 +607,8 @@ jobs:
             (github.event.pull_request.user.login == 'dependabot[bot]' ||
              github.event.pull_request.head.repo.full_name != github.repository)))
           && 'ubuntu-latest' || 'self-hosted' }}
+    steps:
+      - run: echo "Run the test suite here"
 ```
 
 ## Config: `.repo-gates.toml`

@@ -156,16 +156,17 @@ def _no_runner(settings: Settings, run: dict) -> bool:
     return bool(failed) and not any(job["runner_name"] for job in failed)
 
 
-def _dispatch(settings: Settings, branch: str, tip: str | None = None,
+def _dispatch(settings: Settings, branch: str, tip: str | None = None, *,
               pulls: Iterable[dict] | None = None) -> None:
     """Start the workflow on branch. With tip, wait until the run is listed, so the next
     call finds it and does not start a second one."""
     fields = {"ref": branch}
-    if tip and settings.hosted_authors and settings.hosted_input:
-        if pulls is None:
+    if settings.hosted_authors and settings.hosted_input:
+        if pulls is None and tip is not None:
             pulls = (api(f"pulls/{member.number}") for member in _members(branch, tip))
-        hosted = any(pull["user"]["login"] in settings.hosted_authors for pull in pulls)
-        fields[f"inputs[{settings.hosted_input}]"] = "true" if hosted else "false"
+        if pulls is not None:
+            hosted = any(pull["user"]["login"] in settings.hosted_authors for pull in pulls)
+            fields[f"inputs[{settings.hosted_input}]"] = "true" if hosted else "false"
     api(f"actions/workflows/{quote(settings.workflow, safe='')}/dispatches", "POST", fields)
     for _ in range(RUN_POLLS if tip else 0):
         if _run_of(settings, branch, tip):
@@ -250,15 +251,15 @@ def _assemble(settings: Settings, default: str) -> bool:
 
 
 def _land(settings: Settings, default: str, members: list[Member], run: dict) -> None:
-    pulls = [api(f"pulls/{m.number}") for m in members]
-    landed = [m for m, pull in zip(members, pulls) if pull["merged"]]
-    waiting = [(m, pull) for m, pull in zip(members, pulls) if not pull["merged"]]
+    pulls = [(m, api(f"pulls/{m.number}")) for m in members]
+    landed = [(m, pull) for m, pull in pulls if pull["merged"]]
+    waiting = [(m, pull) for m, pull in pulls if not pull["merged"]]
 
     def stop(why: str) -> None:
         print(f"{why} {_numbers([m for m, _ in waiting]) or 'No member'} stays queued for the next train.")
         if landed:
-            _dispatch(settings, default)
-            print(f"{_numbers(landed)} landed without the rest of the train, a tree no run tested; "
+            _dispatch(settings, default, pulls=(pull for _, pull in landed))
+            print(f"{_numbers([m for m, _ in landed])} landed without the rest of the train, a tree no run tested; "
                   f"dispatched {settings.workflow} on {default}.")
 
     for member, pull in waiting:
@@ -274,8 +275,7 @@ def _land(settings: Settings, default: str, members: list[Member], run: dict) ->
             waiting.pop(0)
             _eject(pull, settings, f"the train's run passed ({run['html_url']}) but GitHub refused the merge: {exc}")
             return stop(f"#{member.number} could not be merged.")
-        waiting.pop(0)
-        landed.append(member)
+        landed.append(waiting.pop(0))
         if _tree(default) != member.tree:
             return stop(f"Merging #{member.number} gave `{default}` a tree the train did not test.")
     head = _commit(default)

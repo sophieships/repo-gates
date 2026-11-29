@@ -1,0 +1,19 @@
+name: repo-gates metrics
+description: Fail when an architecture metric is worse than the committed baseline or an ignore list grew.
+runs:
+  using: composite
+  steps:
+    - name: Architecture metrics ratchet
+      shell: bash
+      env:
+        # This file is in metrics/; the package is at the root of the action's checkout,
+        # which the runner downloads like any action, so a private repo-gates needs no
+        # git credentials. -P keeps the working directory off sys.path, so a repo_gates
+        # package in the checkout cannot replace this one.
+        PYTHONPATH: ${{ github.action_path }}/..
+      run: |
+        if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+          echo "::error::repo-gates needs python3 3.11 or newer; this runner has $(python3 --version 2>&1)."
+          exit 2
+        fi
+        python3 -P -m repo_gates metrics check

@@ -9,9 +9,9 @@ from tests.helpers import RepoCase, code_lines, git
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def action_script() -> str:
-    """The `run: |` block of action.yml, unindented."""
-    with open(os.path.join(ROOT, "action.yml")) as f:
+def action_script(path: str = "action.yml") -> str:
+    """The `run: |` block of an action file, unindented."""
+    with open(os.path.join(ROOT, path)) as f:
         text = f.read()
     block = text.split("      run: |\n", 1)[1]
     return "\n".join(line[8:] for line in block.splitlines())
@@ -80,6 +80,33 @@ class Action(RepoCase):
 
         self.assertEqual(proc.returncode, 2)
         self.assertIn("check out with fetch-depth: 0 and without ref:", proc.stdout)
+
+
+class MetricsAction(RepoCase):
+    def run_action(self) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", "-c", action_script("metrics/action.yml")], cwd=self.repo,
+                              env={**os.environ, "PYTHONPATH": ROOT}, capture_output=True, text=True)
+
+    def test_the_action_runs_its_own_ratchet_and_fails_a_regression(self):
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\n'
+                   '[metrics.metric."repo.over_cap_files"]\ntool = "over_cap"\ntarget = 0\n')
+        self.write("repo_gates/__init__.py", "")
+        self.write("repo_gates/__main__.py", "print('DECOY')\n")
+        self.write_bytes("app/big.py", 20_001)
+        self.commit()
+        self.assertEqual(self.cli("metrics", "measure", "--out", "b.json").code, 0)
+        self.commit("baseline")
+
+        passed = self.run_action()
+        self.write_bytes("app/second.py", 20_001)
+        self.commit()
+        failed = self.run_action()
+
+        self.assertEqual((passed.returncode, passed.stdout.splitlines()),
+                         (0, ["repo.over_cap_files: 1 (baseline 1, target 0)", "No metric regressed."]),
+                         passed.stderr)
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertIn("repo.over_cap_files: 2 is worse than the baseline 1 (target 0)", failed.stdout)
 
 
 if __name__ == "__main__":

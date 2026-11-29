@@ -638,10 +638,12 @@ without `ratchet-loosen`.
              fetch-depth: 0   # split-group coupling reads the last 400 commits
          - <the repo's toolchain and install steps for the analysis tools>
          - name: Fail if an architecture metric regressed
-           run: make metrics-check
+           uses: sophieships/repo-gates/metrics@<sha>   # the SHA in .repo-gates.toml
    ```
 
-   with a Makefile target that runs the pinned version (`REPO_GATES` from step 5 above):
+   The action runs from the runner's download of repo-gates, so the job also works on a
+   GitHub-hosted runner, which has no credentials for a private repo-gates. For local runs,
+   add a Makefile target that runs the pinned version (`REPO_GATES` from step 5 above):
 
    ```make
    .PHONY: metrics-check

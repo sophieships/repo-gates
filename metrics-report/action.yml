@@ -1,0 +1,21 @@
+name: repo-gates metrics report
+description: Fail and file or update an issue when a metric or ignore list is behind pace or overdue.
+inputs:
+  token:
+    description: Token gh uses. The job needs contents read and issues write.
+    default: ${{ github.token }}
+  issue-title:
+    description: Title of the issue the report opens or comments on while it is open.
+    default: Metrics behind schedule
+runs:
+  using: composite
+  steps:
+    - name: Architecture metrics due dates
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        PYTHONPATH: ${{ github.action_path }}/..
+        ISSUE_TITLE: ${{ inputs.issue-title }}
+      run: |
+        python3 -P -m repo_gates metrics report --report-issue="$ISSUE_TITLE"

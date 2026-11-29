@@ -426,6 +426,48 @@ The audit lists jobs and check runs once per workflow run and reads annotations 
 per counted job with annotations. These calls and the paged workflow run list count
 toward the token's shared API limit.
 
+## A weekly metrics due date report
+
+After a downstream repository adopts the [metrics ratchet](#the-metrics-ratchet),
+give each migration counter a finish date by adding `due = 2026-12-31` to its
+`[metrics.metric."<name>"]` or `[metrics.ignore_list.<name>]` table. A dated metric
+needs a `target`. A dated ignore list has a target of zero entries. Adding a due
+date or moving it earlier passes the guard. Moving it later or removing it needs
+`ratchet-loosen`.
+
+Add `pace_start = { date = 2026-11-29, value = 75 }` to the same table as `due` to
+track an even pace from a measurement taken before the due date. Baseline updates
+leave this schedule alone. Adding `pace_start` passes the guard. Changing or removing it
+needs `ratchet-loosen`. A dated entry without a pace start shows how much it needs
+to change per week while there is time left.
+
+Add `.github/workflows/metrics-report.yml` with the same repo-gates pin as `version`
+and install the analysis tools for the dated metrics. The default checkout depth
+is enough for the report.
+
+```yaml
+name: Metrics due date report
+on:
+  schedule:
+    - cron: "32 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  metrics-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      # Install the tools for dated metrics here.
+      - uses: sophieships/repo-gates/metrics-report@<sha>
+```
+
+When work is behind or overdue, the job fails and opens or comments on the open
+`Metrics behind schedule` issue with the table and a link to the run. Override
+`issue-title` to choose a different title. A passing report leaves the issue alone.
+
 ## A merge train
 
 For a repo whose pull-request check runs a selection of the tests and whose whole

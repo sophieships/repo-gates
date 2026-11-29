@@ -11,6 +11,7 @@ to "read repository contents" has neither and the API answers 403.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import time
@@ -136,3 +137,22 @@ def current_branch_pr() -> int | None:
     except GateError:
         return None
     return int(out) if out.strip().isdigit() else None
+
+
+def report_issue(title: str, text: str) -> None:
+    """Comment on the open issue titled title, or open one, with text in a code block."""
+    # Report names can contain backticks. A fence longer than any run of
+    # backticks in them keeps the whole report inside the block.
+    fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", text)), default=0))
+    body = f"{fence}\n{text}\n{fence}"
+    if all(os.environ.get(v) for v in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID")):
+        body += (f"\n\nRun: {os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
+                 f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+    found = json.loads(gh("issue", "list", "--state", "open", "--search", f'"{title}" in:title',
+                          "--json", "number,title", "--limit", "100"))
+    numbers = sorted(i["number"] for i in found if i["title"] == title)
+    if numbers:
+        gh("issue", "comment", str(numbers[0]), "--body", body)
+        print(f"Commented on issue #{numbers[0]}.")
+    else:
+        print(f"Opened {gh('issue', 'create', '--title', title, '--body', body).strip()}")

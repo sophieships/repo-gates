@@ -43,9 +43,12 @@ repo and are set in size.py and file_size.py, not here.
 
 from __future__ import annotations
 
+import math
 import re
 import tomllib
 from dataclasses import dataclass, field
+from datetime import date
+from fractions import Fraction
 from pathlib import Path
 
 from . import gitio
@@ -83,11 +86,19 @@ DIRECTIONS = ("lower", "higher")
 
 
 @dataclass(frozen=True)
+class PaceStart:
+    date: date
+    value: Fraction
+
+
+@dataclass(frozen=True)
 class Metric:
     tool: str
     direction: str = "lower"
     target: float | None = None
     options: dict = field(default_factory=dict)
+    due: date | None = None
+    pace_start: PaceStart | None = None
 
 
 @dataclass(frozen=True)
@@ -95,6 +106,8 @@ class IgnoreList:
     kind: str
     options: dict = field(default_factory=dict)
     removals_tighten: bool = False
+    due: date | None = None
+    pace_start: PaceStart | None = None
 
 
 @dataclass(frozen=True)
@@ -263,12 +276,15 @@ def _metrics(data: dict, where: str) -> Metrics | None:
     for name, spec in _table(table, "metric", where).items():
         at = f'{file} [metrics.metric."{name}"]'
         tool = _kind(spec, "tool", METRIC_TOOLS, at)
-        options = _options(spec, METRIC_TOOLS[tool], {"tool", "direction", "target"}, at)
+        options = _options(spec, METRIC_TOOLS[tool], {"tool", "direction", "target", "due", "pace_start"}, at)
         direction, target = spec.get("direction", "lower"), spec.get("target")
+        due = _calendar_date(spec["due"], "due", at) if "due" in spec else None
         if direction not in DIRECTIONS:
             raise GateError(f"{at}: direction must be lower or higher, got {direction!r}")
         if target is not None and (isinstance(target, bool) or not isinstance(target, (int, float))):
             raise GateError(f"{at}: target must be a number, got {target!r}")
+        if due is not None and (target is None or isinstance(target, float) and not math.isfinite(target)):
+            raise GateError(f"{at}: due requires a finite numeric target")
         # find_spec on a dotted name imports, and so runs, its parent packages.
         if tool == "grimp" and not options["package"].isidentifier():
             raise GateError(f"{at}: package must be a top-level package name, got {options['package']!r}")
@@ -288,12 +304,13 @@ def _metrics(data: dict, where: str) -> Metrics | None:
             _regex(pattern, f"{at}: pattern")
         if "cwd" in options:
             _repo_path(options["cwd"], "cwd", at)
-        metrics[name] = Metric(tool=tool, direction=direction, target=target, options=options)
+        metrics[name] = Metric(tool=tool, direction=direction, target=target, options=options, due=due,
+                               pace_start=_pace_start(spec, due, at))
     ignore_lists = {}
     for name, spec in _table(table, "ignore_list", where).items():
         at = f'{file} [metrics.ignore_list."{name}"]'
         kind = _kind(spec, "kind", IGNORE_KINDS, at)
-        options = _options(spec, IGNORE_KINDS[kind], {"kind", "removals_tighten"}, at)
+        options = _options(spec, IGNORE_KINDS[kind], {"kind", "removals_tighten", "due", "pace_start"}, at)
         removals_tighten = spec.get("removals_tighten", False)
         if not isinstance(removals_tighten, bool):
             raise GateError(f"{at}: removals_tighten must be true or false")
@@ -303,8 +320,32 @@ def _metrics(data: dict, where: str) -> Metrics | None:
         if kind == "pattern":
             _regex(options["pattern"], f"{at}: pattern")
         _repo_path(options["file"], "file", at)
-        ignore_lists[name] = IgnoreList(kind=kind, options=options, removals_tighten=removals_tighten)
+        due = _calendar_date(spec["due"], "due", at) if "due" in spec else None
+        ignore_lists[name] = IgnoreList(kind=kind, options=options, removals_tighten=removals_tighten,
+                                       due=due, pace_start=_pace_start(spec, due, at))
     return Metrics(baseline=baseline, node_bin=node_bin, metrics=metrics, ignore_lists=ignore_lists)
+
+
+def _calendar_date(value: object, key: str, where: str) -> date:
+    if type(value) is not date:
+        raise GateError(f"{where}: {key} must be an unquoted date in YYYY-MM-DD form, got {value!r}")
+    return value
+
+
+def _pace_start(spec: dict, due: date | None, where: str) -> PaceStart | None:
+    if "pace_start" not in spec:
+        return None
+    if due is None:
+        raise GateError(f"{where}: pace_start requires due on the same table")
+    table = _table(spec, "pace_start", where)
+    _known(table, {"date", "value"}, f"{where} pace_start")
+    start = _calendar_date(table.get("date"), "pace_start.date", where)
+    if start >= due:
+        raise GateError(f"{where}: pace_start.date must be earlier than due ({start} >= {due})")
+    value = table.get("value")
+    if type(value) not in (int, float) or isinstance(value, float) and not math.isfinite(value):
+        raise GateError(f"{where}: pace_start.value must be a finite number, got {value!r}")
+    return PaceStart(start, Fraction(str(value)))
 
 
 def _public_text(data: dict, where: str) -> PublicText:

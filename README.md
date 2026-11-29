@@ -233,6 +233,7 @@ says who applies `ratchet-loosen`.
 ```
 repo-gates metrics measure [--out FILE]   # print or write the current metrics as JSON
 repo-gates metrics check                  # fail when a metric is worse than the baseline
+repo-gates metrics report [--report-issue TITLE]  # check progress toward due dates
 repo-gates metrics tighten                # move the baseline to every metric that improved
 repo-gates metrics record KEY=VALUE ...   # store a metric measured outside CI
 ```
@@ -326,6 +327,35 @@ from `file`. A missing file counts 0 when the baseline has no entries for it, an
 error otherwise. Split groups live in the baseline's
 `split_groups` (`name: [paths]`); each one's coupling is the share of the last 400
 non-merge commits touching the group that touch more than one of its files.
+
+### Due dates
+
+Set `due = 2026-12-31` as an unquoted TOML date on a metric with a `target` or on
+an ignore list. An ignore list's target is zero entries. To track pace, add
+`pace_start = { date = 2026-11-29, value = 75 }` to the same table as `due`, using
+a value measured on a date earlier than `due`. Pace moves at an even rate from that
+value to the target on the due date and stays fixed when the baseline is rewritten.
+The guard requires
+`ratchet-loosen` to postpone or remove a due date or to change or remove an existing
+pace start. Adding either key or moving a due date earlier passes on a valid schedule.
+
+`metrics report` uses the same measurement tools as `metrics measure` for dated
+entries and uses the stored value for a recorded metric. It lists undated entries
+by name. Each dated row shows current and baseline values, the target, the due
+date, and days left in UTC. An entry is `done` when it reaches its target in the
+configured direction and `overdue` when it misses the deadline.
+
+With a pace start, the pace column gives the value needed today and the status can
+also be `on pace` or `behind`. The pace column shows the exact target from the due
+date onward. Without a pace start, unfinished entries are `open` through the due
+date. While days remain, the `per week` column shows the average change needed
+each week to reach the target from the current value.
+
+The command exits 1 if any entry is behind or overdue and exits 0 otherwise.
+With `--report-issue TITLE`, a failing report opens an issue with that exact title
+or comments on the open one. See the [weekly workflow](docs/adopting.md#a-weekly-metrics-due-date-report).
+
+### Guarding the ratchet
 
 `measure` and `check` run the pull request's own tree with its own tool environment, so
 a pull request that edits its workflow, dependencies or tool config can change its own
@@ -711,6 +741,11 @@ check` the same way, in the caller's checkout, and fails when the check fails. T
 downloads the action like any other, so a job on a GitHub-hosted runner can run the
 ratchet without credentials for a private repo-gates. A job that installs repo-gates with
 `uvx --from git+https://…` cannot. The job installs the tools its metrics call first.
+
+`metrics-report/action.yml` runs `repo-gates metrics report --report-issue` in the
+caller's checkout. It takes `token` (the workflow token by default) and `issue-title`
+(`Metrics behind schedule`). The job checks out the repository, installs the tools
+its dated metrics use, and grants `contents: read` and `issues: write`.
 
 `train/action.yml` (`uses: sophieships/repo-gates/train@<sha>`) runs `repo-gates train`
 the same way. Inputs: `workflow`, `check` (`CI success`), `label` (`queue`), `max-batch`

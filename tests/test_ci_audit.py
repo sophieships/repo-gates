@@ -68,6 +68,16 @@ class FakeActions(FakeGitHub):
 
 
 class CiAudit(RepoCase):
+    def setUp(self):
+        super().setUp()
+        # On GitHub Actions these are set for real and would add a run link to every issue body;
+        # the tests that want one patch RUN_ENV in.
+        environ = mock.patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        for name in RUN_ENV:
+            os.environ.pop(name, None)
+
     def audit(self, config: str, *extra: str, github: FakeActions | None = None):
         self.write(".repo-gates.toml", config)
         return self.cli("ci-audit", "--workflow", "ci.yml", *extra, github=github or FakeActions())

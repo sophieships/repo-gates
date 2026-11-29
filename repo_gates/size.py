@@ -36,7 +36,8 @@ CHECKPOINT_QUESTION = (
 BLOCK_MESSAGE = f"""
 Over the block without approval. Stop adding scope and do not mark the pull request ready.
 The orchestrator runs one reduction pass: a fresh size reviewer given
-~/.claude/skills/ship/size-review.md (dotclaude); you apply what it returns and measure again.
+https://github.com/sophieships/repo-gates/blob/main/docs/size-review.md; you apply what it
+returns and measure again.
 
 {NO_SHRINK}
 

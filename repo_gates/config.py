@@ -156,15 +156,22 @@ def regular_file(root: Path, rel: str) -> Path:
     """root / rel, refused when it or a directory on the way to it is a symlink, or when it
     exists and is not a regular file: the guard judges the blob git stores at rel, which
     for a symlink is only the target's name."""
-    path = root
-    for part in Path(rel).parts:
-        path = path / part
-        if path.is_symlink():
-            raise GateError(f"{rel}: {path.relative_to(root)} is a symlink; the guard reads the blob git "
-                            "stores there, so it must be a regular file")
+    if link := first_symlink(root, Path(rel)):
+        raise GateError(f"{rel}: {link.relative_to(root)} is a symlink; the guard reads the blob git "
+                        "stores there, so it must be a regular file")
+    path = root / rel
     if path.exists() and not path.is_file():
         raise GateError(f"{rel} is not a regular file")
     return path
+
+
+def first_symlink(root: Path, rel: Path) -> Path | None:
+    path = root
+    for part in rel.parts:
+        path = path / part
+        if path.is_symlink():
+            return path
+    return None
 
 
 def parse(source: str, where: str = PATH) -> Config:

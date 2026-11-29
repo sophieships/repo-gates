@@ -39,10 +39,13 @@ TESTS_RE = re.compile(
 DOCS_RE = re.compile(r"(^|/)docs/|\.(md|mdx|rst)$", re.IGNORECASE)
 
 
+def is_binary(attrs: dict[str, str]) -> bool:
+    return attrs.get("binary") == "set" or attrs.get("diff") == "unset"
+
+
 def is_generated(attrs: dict[str, str]) -> bool:
     return (
-        attrs.get("binary") == "set"
-        or attrs.get("diff") == "unset"
+        is_binary(attrs)
         or attrs.get("linguist-generated") in ("set", "true")
         or attrs.get("linguist-vendored") in ("set", "true")
     )

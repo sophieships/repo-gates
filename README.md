@@ -270,12 +270,12 @@ target = 0
 ```
 
 The metric uses Python's `re` syntax, as do `pattern` ignore lists, and rejects POSIX
-bracket classes such as `[[:digit:]]` when loading the config.
-
-`paths` are git pathspecs relative to `cwd`, and only tracked files count, so an
-untracked or ignored file never changes the number. A pathspec that matches no tracked
-file is an error (exit 2), a symlink is skipped, and so is a file git would call binary
-(a NUL byte in its first 8,000 bytes).
+bracket classes such as `[[:digit:]]` when loading the config. The metric counts each
+tracked regular file once, including during a merge, and skips symlinked paths and
+files under symlinked directories. A file is skipped as binary if Git attributes
+mark it `binary`, `-text`, or `-diff`, or if a NUL byte appears in its first 8,000 bytes.
+`paths` are Git pathspecs relative to `cwd`. A pathspec that matches no tracked file
+is an error (exit 2).
 
 A vulture run that writes to stderr is an error (exit 2): vulture reports a file it
 cannot parse there, such as one with a misplaced `# type:` comment, and leaves its

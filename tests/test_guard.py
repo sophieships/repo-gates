@@ -581,11 +581,39 @@ def tightening(on: bool) -> str:
 class MetricsGuard(RepoCase):
     guard = Guard.guard
 
-    def adopted_metrics(self, **values) -> None:
+    def adopted_metrics(self, config: str = METRICS, **values) -> None:
         with self.on_main():
-            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{METRICS}')
+            self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{config}')
             self.write(".github/workflows/ci.yml", workflow(PIN_A))
             self.write("scripts/metrics-baseline.json", baseline(**values))
+
+    def test_moving_a_metric_due_date_later_or_removing_a_list_due_date_needs_the_label(self):
+        old = METRICS.replace("target = 0\n", "target = 0\ndue = 2026-06-01\n")
+        old = old.replace('file = "knip.json"\n', 'file = "knip.json"\ndue = 2026-07-01\n')
+        self.adopted_metrics(config=old)
+        new = METRICS.replace("target = 0\n", "target = 0\ndue = 2026-08-01\n")
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{new}')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("metric repo.over_cap_files: due 2026-06-01 -> 2026-08-01", result.out)
+        self.assertIn("ignore list knip_ignores: due 2026-07-01 -> no due date", result.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_moving_a_metric_due_date_earlier_and_adding_a_list_due_date_passes(self):
+        old = METRICS.replace("target = 0\n", "target = 0\ndue = 2026-08-01\n")
+        self.adopted_metrics(config=old)
+        new = METRICS.replace("target = 0\n", "target = 0\ndue = 2026-06-01\n")
+        new = new.replace('file = "knip.json"\n', 'file = "knip.json"\ndue = 2026-07-01\n')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{new}')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
 
     def test_a_loosened_baseline_needs_ratchet_loosen(self):
         self.adopted_metrics(split_groups={"store": ["a.py", "b.py"]})

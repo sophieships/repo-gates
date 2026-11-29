@@ -43,6 +43,9 @@ def parser() -> argparse.ArgumentParser:
     measure = msub.add_parser("measure", help="print the current metrics as JSON")
     measure.add_argument("--out", help="write the JSON to this file instead")
     msub.add_parser("check", help="fail when a metric is worse than the baseline or an ignore list grew")
+    mreport = msub.add_parser("report", help="report whether metrics and ignore lists are on pace for their due dates")
+    mreport.add_argument("--report-issue", metavar="TITLE",
+                         help="when the gate fails, comment on the open issue with this title or open one")
     msub.add_parser("tighten", help="move the baseline to every metric that improved")
     rec = msub.add_parser("record", help="store metrics measured outside CI, such as mutation scores")
     rec.add_argument("pairs", nargs="+", metavar="KEY=VALUE")
@@ -128,7 +131,8 @@ def run(args: argparse.Namespace) -> int:
         return run_public_text(args)
     if args.command == "metrics":
         return metrics.run(args.metrics_command, config.load_worktree(),
-                           out=getattr(args, "out", None), pairs=getattr(args, "pairs", None))
+                           out=getattr(args, "out", None), pairs=getattr(args, "pairs", None),
+                           issue_title=getattr(args, "report_issue", None))
     base, head = gitio.resolve(args.base), gitio.resolve(args.head)
     if args.command == "size":
         return size.run(base, head, config.load(head), args.pr)

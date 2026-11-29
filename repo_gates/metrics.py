@@ -3,6 +3,7 @@
     measure [--out FILE]   print (or write) the current metrics as JSON
     check                  fail when a metric is worse than the baseline or an ignore list
                            has grown
+    report                 check whether dated metrics and ignore lists are on pace
     tighten                rewrite the baseline with every metric that improved; a value
                            never moves away from its target
     record KEY=VALUE ...   store a metric measured outside CI (mutation scores); a value
@@ -31,7 +32,7 @@ from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
-from . import classes, file_size, gitio
+from . import classes, file_size, gitio, metrics_report
 from .config import PATH as CONFIG_PATH
 from .config import Config, IgnoreList, Metric, Metrics, first_symlink, regular_file
 from .gitio import GateError
@@ -599,6 +600,7 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
     base's baseline already holds, because the definition sets the direction check uses.
     Turning on an ignore list's removals_tighten, on a new list too, is loosening;
     turning it off is not.
+    Moving a due date later or removing it is loosening.
     A merge base without [metrics] has nothing to judge the first baseline by, so adding
     [metrics] is loosening. A config, baseline or ignore-list file that is not a regular
     file at head (a symlink, whose blob is its target's name) is loosening too: the metrics
@@ -623,8 +625,12 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str) -> list[str
         for name in sorted(before):
             if name not in after:
                 found.append(f"{label} definition removed: {name}")
-            elif _definition(after[name]) != _definition(before[name]):
+                continue
+            if _definition(after[name]) != _definition(before[name]):
                 found.append(f"{label} definition changed: {name}")
+            old_due, new_due = before[name].due, after[name].due
+            if old_due is not None and (new_due is None or new_due > old_due):
+                found.append(f"{label} {name}: due {old_due} -> {new_due or 'no due date'}")
     for name, il in sorted(new.metrics.ignore_lists.items()):
         was = old.metrics.ignore_lists.get(name)
         if il.removals_tighten and not (was and was.removals_tighten):
@@ -706,8 +712,9 @@ def _link_at(rev: str, path: str, directory: bool = False) -> str | None:
 
 
 def _definition(definition: Metric | IgnoreList) -> Metric | IgnoreList:
-    """The definition as the guard compares it: removals_tighten is judged on its own."""
-    return replace(definition, removals_tighten=False) if isinstance(definition, IgnoreList) else definition
+    if isinstance(definition, IgnoreList):
+        return replace(definition, due=None, removals_tighten=False)
+    return replace(definition, due=None)
 
 
 def _ignore_file_loosenings(name: str, il: IgnoreList, tighten_at_head: bool, merge_base: str,
@@ -767,7 +774,8 @@ def _baseline_at(rev: str, path: str) -> dict:
     return parse_baseline(raw.decode(), f"{path} at {rev[:12]}") if raw is not None else {}
 
 
-def run(command: str, config: Config, out: str | None = None, pairs: list[str] | None = None) -> int:
+def run(command: str, config: Config, out: str | None = None, pairs: list[str] | None = None,
+        issue_title: str | None = None) -> int:
     if config.metrics is None:
         raise GateError("the [metrics] table is missing from .repo-gates.toml")
     metrics = config.metrics
@@ -789,6 +797,8 @@ def run(command: str, config: Config, out: str | None = None, pairs: list[str] |
         return 0
 
     current = measure(root, metrics, baseline)
+    if command == "report":
+        return metrics_report.run(metrics, current, baseline or {}, issue_title)
     if command == "measure":
         text = json.dumps(current, indent=1) + "\n"
         if out_path:

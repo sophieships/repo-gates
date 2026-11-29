@@ -43,9 +43,11 @@ repo and are set in size.py and file_size.py, not here.
 
 from __future__ import annotations
 
+import math
 import re
 import tomllib
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from . import gitio
@@ -88,6 +90,7 @@ class Metric:
     direction: str = "lower"
     target: float | None = None
     options: dict = field(default_factory=dict)
+    due: date | None = None
 
 
 @dataclass(frozen=True)
@@ -95,6 +98,7 @@ class IgnoreList:
     kind: str
     options: dict = field(default_factory=dict)
     removals_tighten: bool = False
+    due: date | None = None
 
 
 @dataclass(frozen=True)
@@ -182,6 +186,14 @@ def parse(source: str, where: str = PATH) -> Config:
     try:
         data = tomllib.loads(source)
     except tomllib.TOMLDecodeError as exc:
+        location = re.search(r"\(at line (\d+), column \d+\)$", str(exc))
+        if location:
+            line = int(location[1]) - 1
+            lines = source.split("\n")
+            if re.match(r"\s*(?:due|\"due\"|'due')\s*=", lines[line]):
+                headers = re.findall(r"^\s*(\[.*?\])\s*(?:#.*)?$", "\n".join(lines[:line]), re.MULTILINE)
+                if headers:
+                    raise GateError(f"{where} {headers[-1]}: due must be a date in YYYY-MM-DD form ({exc})") from exc
         raise GateError(f"{where}: {exc}") from exc
     size = _table(data, "size", where)
     file_size = _table(data, "file_size", where)
@@ -263,12 +275,15 @@ def _metrics(data: dict, where: str) -> Metrics | None:
     for name, spec in _table(table, "metric", where).items():
         at = f'{file} [metrics.metric."{name}"]'
         tool = _kind(spec, "tool", METRIC_TOOLS, at)
-        options = _options(spec, METRIC_TOOLS[tool], {"tool", "direction", "target"}, at)
+        options = _options(spec, METRIC_TOOLS[tool], {"tool", "direction", "target", "due"}, at)
         direction, target = spec.get("direction", "lower"), spec.get("target")
+        due = _due(spec, at)
         if direction not in DIRECTIONS:
             raise GateError(f"{at}: direction must be lower or higher, got {direction!r}")
         if target is not None and (isinstance(target, bool) or not isinstance(target, (int, float))):
             raise GateError(f"{at}: target must be a number, got {target!r}")
+        if due is not None and (target is None or isinstance(target, float) and not math.isfinite(target)):
+            raise GateError(f"{at}: due requires a finite numeric target")
         # find_spec on a dotted name imports, and so runs, its parent packages.
         if tool == "grimp" and not options["package"].isidentifier():
             raise GateError(f"{at}: package must be a top-level package name, got {options['package']!r}")
@@ -288,12 +303,12 @@ def _metrics(data: dict, where: str) -> Metrics | None:
             _regex(pattern, f"{at}: pattern")
         if "cwd" in options:
             _repo_path(options["cwd"], "cwd", at)
-        metrics[name] = Metric(tool=tool, direction=direction, target=target, options=options)
+        metrics[name] = Metric(tool=tool, direction=direction, target=target, options=options, due=due)
     ignore_lists = {}
     for name, spec in _table(table, "ignore_list", where).items():
         at = f'{file} [metrics.ignore_list."{name}"]'
         kind = _kind(spec, "kind", IGNORE_KINDS, at)
-        options = _options(spec, IGNORE_KINDS[kind], {"kind", "removals_tighten"}, at)
+        options = _options(spec, IGNORE_KINDS[kind], {"kind", "removals_tighten", "due"}, at)
         removals_tighten = spec.get("removals_tighten", False)
         if not isinstance(removals_tighten, bool):
             raise GateError(f"{at}: removals_tighten must be true or false")
@@ -303,8 +318,16 @@ def _metrics(data: dict, where: str) -> Metrics | None:
         if kind == "pattern":
             _regex(options["pattern"], f"{at}: pattern")
         _repo_path(options["file"], "file", at)
-        ignore_lists[name] = IgnoreList(kind=kind, options=options, removals_tighten=removals_tighten)
+        ignore_lists[name] = IgnoreList(kind=kind, options=options, removals_tighten=removals_tighten,
+                                       due=_due(spec, at))
     return Metrics(baseline=baseline, node_bin=node_bin, metrics=metrics, ignore_lists=ignore_lists)
+
+
+def _due(spec: dict, where: str) -> date | None:
+    due = spec.get("due")
+    if due is not None and type(due) is not date:
+        raise GateError(f"{where}: due must be an unquoted date in YYYY-MM-DD form, got {due!r}")
+    return due
 
 
 def _public_text(data: dict, where: str) -> PublicText:

@@ -1217,9 +1217,10 @@ class CiBudgetGuard(RepoCase):
     CI_BUDGET ='[ci_budget]\nmin_runs = 10\n\n[ci_budget.jobs."ci.yml"]\n"changes" = 20\n"Rust core" = 184\n'
 
     def test_lowering_or_adding_a_ci_budget_passes(self):
-        self.adopted(self.CI_BUDGET)
+        self.adopted(self.CI_BUDGET + '[ci_budget.slot_wait_p95]\n"ci.yml" = 30\n')
         self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[ci_budget]\nmin_runs = 5\n\n'
-                                       '[ci_budget.jobs."ci.yml"]\n"changes" = 12\n"Rust core" = 184\n"e2e" = 300\n')
+                                       '[ci_budget.jobs."ci.yml"]\n"changes" = 12\n"Rust core" = 184\n"e2e" = 300\n'
+                                       '[ci_budget.slot_wait_p95]\n"ci.yml" = 0\n"release.yml" = 120\n')
         self.commit()
 
         result = self.guard()
@@ -1237,6 +1238,18 @@ class CiBudgetGuard(RepoCase):
         self.assertIn("CI budget raised: ci.yml 'Rust core' 184 -> 240 s", refused.out)
         self.assertIn("The `ratchet-loosen` label allows it", refused.out)
 
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_raising_or_removing_a_workflow_slot_wait_budget_needs_ratchet_loosen(self):
+        self.adopted('[ci_budget.slot_wait_p95]\n"ci.yml" = 0\n"release.yml" = 24\n')
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n[ci_budget.slot_wait_p95]\n"ci.yml" = 30\n')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("CI budget raised: ci.yml slot wait p95 0 -> 30 s", result.out)
+        self.assertIn("CI budget removed: release.yml slot wait p95 (24 s)", result.out)
         self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
 
     def test_a_removed_ci_budget_or_a_raised_min_runs_needs_ratchet_loosen(self):

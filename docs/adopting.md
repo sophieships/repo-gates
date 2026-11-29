@@ -366,7 +366,7 @@ matches.
 A repo that holds its CI jobs to time budgets adds this in a pull request of its own,
 after the size gates are adopted. `repo-gates ci-audit` (see the README) reads the
 recent runs of one workflow and fails when a job's median work time is over its budget
-in `[ci_budget]`.
+or the workflow's p95 host slot wait is over its budget in `[ci_budget]`.
 
 1. Write the first budgets. With at least `min_runs` (10) runs of every job in the
    window, from the repository root:
@@ -378,9 +378,13 @@ in `[ci_budget]`.
    ```
 
    It writes `[ci_budget.jobs."ci.yml"]` with each job's median setup + run seconds
-   times 1.25, rounded up. Read the table it prints; a job whose median comes from a
-   slow week can get a lower budget by hand, which needs no label. Add `[ci_budget]`
-   with `min_runs` or `setup_patterns` only to change the defaults.
+   times 1.25, rounded up. It also writes a `"ci.yml"` entry under
+   `[ci_budget.slot_wait_p95]` with p95 host slot wait seconds times 1.25, rounded
+   up. Below the job table, the report gives the number of jobs that waited on the
+   runner host and the p50 and p95 across all counted jobs, with 0 s for each job
+   without a matching annotation. A missing workflow entry leaves the line
+   informational. Add `min_runs` or `setup_patterns` under `[ci_budget]` to
+   change the defaults.
 2. Add the workflow, `.github/workflows/ci-audit.yml`:
 
    ```yaml
@@ -410,11 +414,13 @@ in `[ci_budget]`.
    those defaults; set `event: ""` to audit every event. Use the same `<sha>` as
    `version`. The checkout gives the audit the committed `.repo-gates.toml`.
 3. When the audit fails, it comments on the open `CI over budget` issue, or opens one,
-   with the report and the run's URL. Fix the job that got slower, or, when the new
-   time is accepted, raise its budget by hand in a pull request with `ratchet-loosen`.
-   When a job's median falls, run step 1's command again and commit the lower budgets;
-   lowering needs no label. Removing the budget of a deleted or renamed job needs
-   `ratchet-loosen`, and so does a raised `min_runs` or a deleted `[ci_budget]`.
+   with the report and the run's URL. Fix the job that got slower or investigate
+   contention on the runner host. If the new time is accepted, raise the relevant
+   budget by hand in a pull request with `ratchet-loosen`. Run step 1's command
+   again when a job's median or the workflow's p95 slot wait falls. `--update`
+   can lower a budget and keeps the lower value when the measurement rises.
+   Lowering needs no label. Removing a job or slot wait budget, raising
+   `min_runs`, or deleting `[ci_budget]` needs `ratchet-loosen`.
 
 The audit lists jobs and check runs once per workflow run and reads annotations once
 per counted job with annotations. These calls and the paged workflow run list count

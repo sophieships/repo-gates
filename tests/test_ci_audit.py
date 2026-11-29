@@ -17,7 +17,7 @@ import os
 import unittest
 from unittest import mock
 
-from tests.helpers import FakeGitHub, RepoCase
+from tests.helpers import FakeGitHub, RepoCase, git
 
 with open(os.path.join(os.path.dirname(__file__), "fixtures", "ci_audit_runs.json")) as f:
     FIXTURE = json.load(f)
@@ -110,6 +110,7 @@ class CiAudit(RepoCase):
             rust_row("-", "not enough runs"),
             changes_row("-", "no budget"),
             "",
+            "Host slot wait: 0 jobs waited, p50 0 s, p95 0 s",
             "GitHub-hosted jobs excluded from budgets: 0",
             "",
             "Whole-run wall time, first-attempt runs with a measured job:",
@@ -165,16 +166,17 @@ class CiAudit(RepoCase):
 
         # changes: ceil(7.5 x 1.25) = 10 < 20. Rust core: ceil(147 x 1.25) = 184 > 150, so it stays.
         expected = ('version = "' + "a" * 40 + '"\n\n[ci_budget]\nmin_runs = 1\n\n[ci_budget.jobs."ci.yml"]\n'
-                    '"Rust core" = 150\n"changes" = 10  # detection job\n\n[size]\nnotice_only = false\n')
+                    '"Rust core" = 150\n"changes" = 10  # detection job\n\n[size]\nnotice_only = false\n'
+                    '\n[ci_budget.slot_wait_p95]\n"ci.yml" = 0\n')
         self.assertEqual(first.code, 0)
         self.assertEqual(self.config_text(), expected)
-        self.assertTrue(first.out.startswith(".repo-gates.toml: 2 budgets for ci.yml; 1 lowered, 1 removed, 0 added.\n"
+        self.assertTrue(first.out.startswith(".repo-gates.toml: 2 job budgets for ci.yml; 1 lowered, 1 removed, 0 added.\n"
                                              "The guard counts each removed budget as loosening"))
         self.assertIn(rust_row("150", "ok"), first.out.splitlines())
 
         second = self.cli("ci-audit", "--workflow", "ci.yml", "--update", github=FakeActions())
 
-        self.assertTrue(second.out.startswith(".repo-gates.toml: 2 budgets for ci.yml; 0 lowered, 0 removed, 0 added.\n\n"))
+        self.assertTrue(second.out.startswith(".repo-gates.toml: 2 job budgets for ci.yml; 0 lowered, 0 removed, 0 added.\n\n"))
         self.assertEqual(self.config_text(), expected)
 
     def test_update_gives_every_job_with_enough_runs_a_budget(self):
@@ -182,8 +184,9 @@ class CiAudit(RepoCase):
 
         self.assertEqual(result.code, 0)
         self.assertEqual(self.config_text(), '[ci_budget]\nmin_runs = 1\n\n'
-                                             '[ci_budget.jobs."ci.yml"]\n"Rust core" = 184\n"changes" = 10\n')
-        self.assertIn("2 budgets for ci.yml; 0 lowered, 0 removed, 2 added.", result.out)
+                                             '[ci_budget.jobs."ci.yml"]\n"Rust core" = 184\n"changes" = 10\n\n'
+                                             '[ci_budget.slot_wait_p95]\n"ci.yml" = 0\n')
+        self.assertIn("2 job budgets for ci.yml; 0 lowered, 0 removed, 2 added.", result.out)
 
     def test_github_hosted_jobs_are_excluded_from_the_budget_and_annotation_reads(self):
         jobs = FIXTURE["jobs"].copy()
@@ -205,15 +208,59 @@ class CiAudit(RepoCase):
             206: [{"title": "Host slot wait", "message": "Waited 10 s for host slot 'build'."},
                   {"title": "Host slot wait", "message": "Waited 17 s for host slot 'test'."}],
         })
-        config = '[ci_budget]\nmin_runs = 1\n[ci_budget.jobs."ci.yml"]\n"Rust core" = 170\nchanges = 20\n'
+        config = ('[ci_budget]\nmin_runs = 1\n[ci_budget.jobs."ci.yml"]\n"Rust core" = 170\nchanges = 20\n'
+                  '\n[ci_budget.slot_wait_p95]\n"ci.yml" = 60\n"release.yml" = 80  # release budget\n')
 
         result = self.audit(config, "--update", github=github)
 
         self.assertEqual(result.code, 0)
         self.assertRegex(result.out, r"(?m)^Rust core +1 +1 +1 +27 +7 +7 +113 +113 +120 +150 +ok$")
         self.assertRegex(result.out, r"(?m)^changes +4 +2 +17 +0 +3 +3 +4 +5 +6\.5 +9 +ok$")
+        self.assertIn("Host slot wait: 2 jobs waited, p50 0 s, p95 27 s (budget 34 s)", result.out.splitlines())
         self.assertIn('"Rust core" = 150\n"changes" = 9\n', self.config_text())
+        self.assertIn('"ci.yml" = 34\n"release.yml" = 80  # release budget\n', self.config_text())
         self.assertEqual(github.api_ids("annotations"), [201, 206])
+
+    def test_slot_wait_budget_applies_to_the_audited_workflow_regardless_of_min_runs(self):
+        github = FakeActions(check_counts={101: {201: 1}}, annotations={
+            201: [{"title": "Host slot wait", "message": "Waited 12 s for host slot 'build'."}],
+        })
+        for budget, options, failure in (
+            (None, (), None),
+            (12, (), None),
+            (11, (), "  Host slot wait: p95 12 s, budget 11 s"),
+            (0, ("--update",), "  Host slot wait: p95 12 s, budget 0 s"),
+        ):
+            with self.subTest(budget=budget):
+                config = '[ci_budget.slot_wait_p95]\n"release.yml" = 1\n'
+                if budget is not None:
+                    config += f'"ci.yml" = {budget}\n'
+
+                result = self.audit(config, *options, github=github)
+
+                self.assertEqual(result.code, 0 if failure is None else 1)
+                self.assertIn("Host slot wait: 1 job waited, p50 0 s, p95 12 s", result.out)
+                if failure is not None:
+                    self.assertIn(f"Failed:\n{failure}\n", result.out)
+
+    def test_completed_runs_without_counted_jobs_have_no_slot_wait_percentiles(self):
+        github = FakeActions(jobs={str(run["id"]): [] for run in RUNS})
+
+        result = self.audit('[ci_budget.slot_wait_p95]\n"ci.yml" = 24\n', "--update", github=github)
+
+        self.assertEqual(result.code, 0)
+        self.assertIn("Host slot wait: 0 jobs waited, p50 -, p95 - (budget 24 s)", result.out.splitlines())
+
+    def test_update_keeps_job_budgets_when_the_slot_wait_table_cannot_be_rewritten(self):
+        self.write(".repo-gates.toml", '[ci_budget]\nmin_runs = 1\nslot_wait_p95 = { "ci.yml" = 24 }\n'
+                                       '[ci_budget.jobs."ci.yml"]\nchanges = 20\n')
+        self.commit()
+
+        result = self.cli("ci-audit", "--workflow", "ci.yml", "--update", github=FakeActions())
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("cannot find where [ci_budget.slot_wait_p95] starts and ends", result.err)
+        self.assertEqual(git(self.repo, "diff", "--name-only"), "")
 
     def test_annotations_with_other_titles_or_messages_do_not_reduce_work_time(self):
         github = FakeActions(check_counts={103: {206: 2}}, annotations={

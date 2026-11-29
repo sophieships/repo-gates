@@ -203,7 +203,7 @@ unless the pull request has the `ratchet-loosen` label, when the change:
 - adds a `.gitattributes` rule (in any directory) that sets `size-class` other than
   `production`, `binary`, `-diff`, `linguist-generated`, `linguist-vendored` or
   `-size-cap`, directly or through an `[attr]` macro, even before any file matches it;
-- raises or removes a `[ci_budget]` job budget, raises `min_runs`, or deletes the
+- raises or removes a `[ci_budget]` job or slot wait budget, raises `min_runs`, or deletes the
   `[ci_budget]` table, whatever it held. Removing the budget of a job that no longer
   runs counts too: the guard cannot tell a renamed job from a deleted one;
 - changes `version` in `.repo-gates.toml` or the workflow's
@@ -401,13 +401,16 @@ shift a run onto the next page. Job names are matched exactly, matrix suffix inc
 It prints one plain-text table, suitable for an issue body inside a code block: per job,
 the run count, wait, setup and run at p50 and p95, slot wait at p50, the median work
 time (setup + run), the budget and a status. Times are in seconds, p50 is the median,
-and p95 is the nearest rank. Below the table it gives the number of GitHub-hosted jobs
-excluded from budgets. It also gives whole-run wall time per event at p50 and p95 for
-first-attempt runs that ran a budgeted job, or a measured job before the workflow has
-budgets.
+and p95 is the nearest rank. Below the table, the host slot wait line gives the number
+of jobs with a positive wait and the p50 and p95 across all counted jobs, including
+jobs with fewer than `min_runs` samples. Each job with no matching annotation
+contributes 0 s. When there are no counted jobs, both percentiles are shown as `-`.
+The report also gives the number of GitHub-hosted jobs excluded from budgets and
+whole-run wall time per event at p50 and p95 for first-attempt runs that ran a
+budgeted job, or a measured job before the workflow has job budgets.
 
-The budget applies to the median of setup + run over the runs read. On runners that
-share one host, one run's time can vary 2–3 times with load; a
+Each job's budget applies to the median of setup + run over the runs read. On runners
+that share one host, one run's time can vary 2–3 times with load; a
 per-run time limit would fail a job because the host was busy, and the median over
 many runs moves only when the job itself got slower. Runner queue and slot wait are
 excluded from the budget for the same reason. For each job with at least `min_runs`
@@ -421,13 +424,20 @@ runs (default 10):
 A job with fewer runs is reported as `not enough runs` and passes. A budgeted job that
 no longer appears in any run is reported as `no longer runs` and passes.
 
+Set a workflow's host slot wait budget in `[ci_budget.slot_wait_p95]` using the
+workflow filename as the key and a nonnegative integer number of seconds as the value.
+The audit fails when the measured p95 exceeds that budget. Without an entry for the
+workflow, the line is informational.
+
 `--update` rewrites the workflow's budgets in `.repo-gates.toml`: a job with at least
 `min_runs` runs and no budget gets ceil(median × 1.25) seconds; an existing budget moves
 down to ceil(median × 1.25) when that is lower and otherwise stays; the budget of a job
-that no longer runs is removed. It never raises a budget: raising one is a manual edit,
-and the guard asks for `ratchet-loosen`. The rest of the file keeps its bytes, as with
-`file-size --ceilings`. It then judges the runs against the new budgets, so a job still
-over its budget still fails.
+that no longer runs is removed. When there are counted jobs, the slot wait budget is
+set or lowered to ceil(p95 × 1.25) seconds. Raising a budget takes a manual edit and
+the guard asks for `ratchet-loosen`. The updated budgets are written together, with
+the rest of the file kept as with `file-size --ceilings`. Use explicit table headers
+for budgets that `--update` rewrites. The audit then judges the measurements against
+the new budgets.
 
 `--report-issue TITLE`: when the audit fails (exit 1), it comments with the report on
 the open issue whose title is exactly TITLE, or opens one, adding the Actions run URL
@@ -655,6 +665,9 @@ setup_patterns = ["Run make bootstrap"]   # regexes added to the built-in setup 
 [ci_budget.jobs."ci.yml"] # one table per workflow file: "job name" = seconds; written by --update
 "lint-and-test (3.11)" = 472
 "browser-e2e" = 332
+
+[ci_budget.slot_wait_p95] # workflow filename = seconds; written by --update
+"ci.yml" = 30
 
 [public_text]             # optional: lines the public-text patterns may not fail
 allow = [

@@ -1,12 +1,12 @@
-"""Rewrite one table of `key = integer` entries in .repo-gates.toml and keep every other byte.
+"""Rewrite tables of `key = integer` entries in .repo-gates.toml and keep every other byte.
 
 The table's entries run from the first `key = value` line after its header to the last
 one before the next line that starts with `[`; the values are integers, so no value
 spans lines. Comments and blank lines before the first entry and after the last stay
 where they are, and so does an entry's trailing comment while its key stays; comment
 lines between entries are dropped. Without a header, the table is appended at the end
-of the file. The rewritten file must parse to the old one with only the table changed,
-or nothing is written; it replaces the old file in one rename.
+of the file. Each rewrite must parse to the previous contents with only its table
+changed. The validated result replaces the old file in one rename.
 """
 
 from __future__ import annotations
@@ -133,9 +133,11 @@ def read(path: Path) -> str:
         return ""
 
 
-def write(path: Path, source: str, parts: tuple[str, ...], entries: dict[str, int]) -> None:
-    """Replace the table at parts in the file at path, whose text is source, with entries."""
-    result = rewrite(source, parts, entries)
-    _check(source, result, parts, entries)
+def write(path: Path, source: str, tables: dict[tuple[str, ...], dict[str, int]]) -> None:
+    result = source
+    for parts, entries in tables.items():
+        rewritten = rewrite(result, parts, entries)
+        _check(result, rewritten, parts, entries)
+        result = rewritten
     if result != source:
         _replace(path, result.encode("utf-8"))

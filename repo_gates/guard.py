@@ -38,8 +38,8 @@ Compares head with merge-base(base, head). Loosening is any of:
   the merge base that is under node_bin or is, or is inside, a node_modules or .venv
   directory; a change that adds [metrics] is judged by every such path at head
   (metrics.loosenings);
-- a [ci_budget] job budget raised or removed, min_runs raised, or the [ci_budget] table
-  removed.
+- a [ci_budget] job or slot wait budget raised or removed, min_runs raised, or the
+  [ci_budget] table removed.
 
 A pin that is not a full commit SHA, or that differs from `version`, fails whatever the
 labels say.
@@ -96,6 +96,12 @@ def config_loosenings(old: Config, new: Config, merge_base: str) -> list[str]:
     return found
 
 
+def _ci_limits(budget: config_module.CiBudget) -> dict[tuple[str, str], int]:
+    limits = {(workflow, repr(job)): n for workflow, jobs in budget.jobs.items() for job, n in jobs.items()}
+    limits.update({(workflow, "slot wait p95"): n for workflow, n in budget.slot_wait_p95.items()})
+    return limits
+
+
 def ci_budget_loosenings(old: Config, new: Config) -> list[str]:
     """A CI budget raised or removed, min_runs raised (fewer jobs judged), or the
     [ci_budget] table removed. Adding a budget or lowering one tightens."""
@@ -106,13 +112,13 @@ def ci_budget_loosenings(old: Config, new: Config) -> list[str]:
     after = new.ci_budget or config_module.CiBudget()
     if after.min_runs > before_budget.min_runs:
         found.append(f"ci_budget.min_runs raised: {before_budget.min_runs} -> {after.min_runs}")
-    for workflow, budgets in sorted(before_budget.jobs.items()):
-        now = after.jobs.get(workflow, {})
-        for job, before in sorted(budgets.items()):
-            if job not in now:
-                found.append(f"CI budget removed: {workflow} {job!r} ({before:,} s)")
-            elif now[job] > before:
-                found.append(f"CI budget raised: {workflow} {job!r} {before:,} -> {now[job]:,} s")
+    now = _ci_limits(after)
+    for (workflow, name), before in sorted(_ci_limits(before_budget).items()):
+        limit = now.get((workflow, name))
+        if limit is None:
+            found.append(f"CI budget removed: {workflow} {name} ({before:,} s)")
+        elif limit > before:
+            found.append(f"CI budget raised: {workflow} {name} {before:,} -> {limit:,} s")
     return found
 
 

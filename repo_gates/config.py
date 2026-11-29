@@ -21,12 +21,15 @@
     kind = "json"           # lines, json or pattern, with that kind's keys (IGNORE_KINDS)
     removals_tighten = false  # lines or pattern; true: removing only entries needs no label
 
-    [ci_budget]             # CI job time budgets; see ci_audit.py
+    [ci_budget]             # CI time budgets; see ci_audit.py
     min_runs = 10           # a job with fewer runs is not judged
     setup_patterns = []     # regexes matched at the start of a step name, besides ci_audit's
 
     [ci_budget.jobs."ci.yml"]  # one table per workflow file: job name = seconds
     "lint-and-test (3.11)" = 420
+
+    [ci_budget.slot_wait_p95]
+    "ci.yml" = 30
 
     [public_text]           # the public-text check; see public_text.py
     allow = [{ path = "docs/*", line = 'localhost:8000' }]  # lines no pattern may fail
@@ -107,6 +110,7 @@ class CiBudget:
     min_runs: int = 10
     setup_patterns: tuple[str, ...] = ()
     jobs: dict[str, dict[str, int]] = field(default_factory=dict)  # workflow file -> job name -> seconds
+    slot_wait_p95: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -210,13 +214,15 @@ def _known(table: dict, keys: set[str], where: str) -> None:
 
 
 def _byte_limits(file_size: dict, key: str, where: str) -> dict[str, int]:
-    return _positive_ints(_table(file_size, key, f"{where} [file_size]"), f"{where} [file_size.{key}]")
+    return _integer_limits(_table(file_size, key, f"{where} [file_size]"), f"{where} [file_size.{key}]")
 
 
-def _positive_ints(table: dict, where: str) -> dict[str, int]:
+def _integer_limits(table: dict, where: str, *, allow_zero: bool = False) -> dict[str, int]:
+    minimum = 0 if allow_zero else 1
     for name, value in table.items():
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise GateError(f"{where}: {name} must be a positive integer, got {value!r}")
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            kind = "nonnegative" if allow_zero else "positive"
+            raise GateError(f"{where}: {name} must be a {kind} integer, got {value!r}")
     return dict(table)
 
 
@@ -225,17 +231,19 @@ def _ci_budget(data: dict, where: str) -> CiBudget | None:
         return None
     table = _table(data, "ci_budget", where)
     file, where = where, f"{where} [ci_budget]"
-    _known(table, {"min_runs", "setup_patterns", "jobs"}, where)
-    min_runs = _positive_ints({"min_runs": table.get("min_runs", 10)}, where)["min_runs"]
+    _known(table, {"min_runs", "setup_patterns", "jobs", "slot_wait_p95"}, where)
+    min_runs = _integer_limits({"min_runs": table.get("min_runs", 10)}, where)["min_runs"]
     patterns = table.get("setup_patterns", [])
     if not isinstance(patterns, list) or not all(isinstance(p, str) and p for p in patterns):
         raise GateError(f"{where}: setup_patterns must be a list of regular expressions")
     for pattern in patterns:
         _regex(pattern, f"{where}: setup pattern {pattern!r}")
     workflows = _table(table, "jobs", where)
-    jobs = {workflow: _positive_ints(_table(workflows, workflow, f"{where} jobs"),
-                                     f'{file} [ci_budget.jobs."{workflow}"]') for workflow in workflows}
-    return CiBudget(min_runs=min_runs, setup_patterns=tuple(patterns), jobs=jobs)
+    jobs = {workflow: _integer_limits(_table(workflows, workflow, f"{where} jobs"),
+                                      f'{file} [ci_budget.jobs."{workflow}"]') for workflow in workflows}
+    slot_wait_p95 = _integer_limits(_table(table, "slot_wait_p95", where),
+                                    f"{file} [ci_budget.slot_wait_p95]", allow_zero=True)
+    return CiBudget(min_runs=min_runs, setup_patterns=tuple(patterns), jobs=jobs, slot_wait_p95=slot_wait_p95)
 
 
 def _metrics(data: dict, where: str) -> Metrics | None:

@@ -191,7 +191,7 @@ class Thresholds(RepoCase):
         result = self.size()
 
         self.assertEqual(result.code, 1)
-        self.assertIn("~/.claude/skills/ship/size-review.md", result.out)
+        self.assertIn("repo-gates/blob/main/docs/size-review.md", result.out)
         self.assertIn("Do not shrink to fit", result.out)
         self.assertIn("Report the size instead.", result.out)
 

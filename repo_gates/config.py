@@ -48,6 +48,7 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 from datetime import date
+from fractions import Fraction
 from pathlib import Path
 
 from . import gitio
@@ -87,7 +88,7 @@ DIRECTIONS = ("lower", "higher")
 @dataclass(frozen=True)
 class PaceStart:
     date: date
-    value: int | float
+    value: Fraction
 
 
 @dataclass(frozen=True)
@@ -344,7 +345,7 @@ def _pace_start(spec: dict, due: date | None, where: str) -> PaceStart | None:
     value = table.get("value")
     if type(value) not in (int, float) or isinstance(value, float) and not math.isfinite(value):
         raise GateError(f"{where}: pace_start.value must be a finite number, got {value!r}")
-    return PaceStart(start, value)
+    return PaceStart(start, Fraction(str(value)))
 
 
 def _public_text(data: dict, where: str) -> PublicText:

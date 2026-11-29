@@ -644,6 +644,21 @@ class MetricsGuard(RepoCase):
         self.assertEqual(result.code, 0)
         self.assertEqual(result.out, "The gates did not loosen.\n")
 
+    def test_a_float_to_int_change_that_moves_pace_needs_the_label(self):
+        old = METRICS.replace('direction = "higher"\n',
+                              'direction = "higher"\ntarget = 2000000000000000000\ndue = 2026-06-01\n'
+                              'pace_start = { date = 2026-05-01, value = 1.0000000000000001e18 }\n')
+        self.adopted_metrics(config=old)
+        new = old.replace("1.0000000000000001e18", "1000000000000000128")
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{new}')
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("metric backend.mutation_score: pace_start changed", result.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
     def test_a_loosened_baseline_needs_ratchet_loosen(self):
         self.adopted_metrics(split_groups={"store": ["a.py", "b.py"]})
         self.write("scripts/metrics-baseline.json", baseline(over_cap=187, mutation=0.70, knip=3))

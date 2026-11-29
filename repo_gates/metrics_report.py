@@ -38,7 +38,7 @@ def _progress(current: int | float, target: int | float, start: PaceStart | None
 
     pace = goal
     if days > 0:
-        base = Fraction(str(start.value))
+        base = start.value
         elapsed = max(0, (today - start.date).days)
         pace = base + (goal - base) * Fraction(elapsed, elapsed + days)
         display = _number(pace)

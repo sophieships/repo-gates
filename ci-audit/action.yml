@@ -11,7 +11,7 @@ inputs:
     description: Only runs of this event; empty for every event.
     default: pull_request
   token:
-    description: Token gh uses. The job needs actions read, contents read and issues write.
+    description: Token gh uses. The job needs actions read, checks read, contents read and issues write.
     default: ${{ github.token }}
   issue-title:
     description: Title of the issue the audit opens, or comments on while it is open.

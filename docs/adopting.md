@@ -391,6 +391,7 @@ in `[ci_budget]`.
      workflow_dispatch:
    permissions:
      actions: read
+     checks: read
      contents: read
      issues: write
    jobs:
@@ -415,8 +416,9 @@ in `[ci_budget]`.
    lowering needs no label. Removing the budget of a deleted or renamed job needs
    `ratchet-loosen`, and so does a raised `min_runs` or a deleted `[ci_budget]`.
 
-The audit uses one API call per run plus the run list, about 152 calls a week for 150
-runs, out of the 5,000 an hour the token shares with its other uses.
+The audit lists jobs and check runs once per workflow run and reads annotations once
+per counted job with annotations. These calls and the paged workflow run list count
+toward the token's shared API limit.
 
 ## A merge train
 

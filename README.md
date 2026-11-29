@@ -378,33 +378,40 @@ repo-gates ci-audit --workflow ci.yml [--runs 150] [--event pull_request] [--upd
 ```
 
 It reads the last `--runs` completed runs of the workflow in the repository gh resolves
-(`GH_REPO` or the checkout), only those of `--event` when given, with every job and
-step: one API call for each run plus the paged run list. Each job that concluded
-success or failure is split into three parts:
+(`GH_REPO` or the checkout), only those of `--event` when given. It lists jobs and
+check runs once per workflow run and reads annotations once per counted job with
+annotations. These requests read up to 100 items each. Jobs in the `GitHub Actions`
+runner group are excluded from budgets. The audit measures four times for each
+remaining job that concluded success or failure.
 
-- wait: from the job's creation to its start, the time it queued for a runner;
-- setup: the steps whose name starts with one of the setup patterns (`SETUP_PATTERNS`
-  in `repo_gates/ci_audit.py`: `Set up job`, checkout, toolchain and install steps,
-  `Post ` steps, `Complete job` and the like, case-insensitive), plus any regex in
-  `setup_patterns`;
-- run: the rest of the job's duration.
+- **Wait** is the time in the runner queue, from job creation to start.
+- **Setup** includes steps whose names match the built-in setup patterns or a regex in
+  `setup_patterns`. Matches start at the beginning of the name and ignore case.
+  `SETUP_PATTERNS` in `repo_gates/ci_audit.py` includes checkout, toolchain and install
+  steps, `Set up job`, `Post ` steps, `Complete job` and others.
+- **Slot wait** is time spent waiting for slots on the runner host, summed from matching
+  `Host slot wait` annotations.
+- **Run** is the job's duration after subtracting setup and slot wait, with a
+  minimum of zero seconds.
 
 A job record that appears twice is counted once, keyed on name, start time and runner:
 a re-run lists the jobs it reused, and a run that completes while the list is paged can
 shift a run onto the next page. Job names are matched exactly, matrix suffix included.
 
 It prints one plain-text table, suitable for an issue body inside a code block: per job,
-the run count, wait, setup and run at p50 and p95, the median work time (setup + run),
-the budget and a status. All values are seconds; p50 is the median and p95 the nearest
-rank. Below the table it gives the whole-run wall time per event, p50 and p95, for
-first-attempt runs that ran a budgeted job (or any job, before the workflow has
-budgets); this line is information and never fails.
+the run count, wait, setup and run at p50 and p95, slot wait at p50, the median work
+time (setup + run), the budget and a status. Times are in seconds, p50 is the median,
+and p95 is the nearest rank. Below the table it gives the number of GitHub-hosted jobs
+excluded from budgets. It also gives whole-run wall time per event at p50 and p95 for
+first-attempt runs that ran a budgeted job, or a measured job before the workflow has
+budgets.
 
 The budget applies to the median of setup + run over the runs read. On runners that
 share one host, one run's time can vary 2–3 times with load; a
 per-run time limit would fail a job because the host was busy, and the median over
-many runs moves only when the job itself got slower. Wait is left out of the budget for
-the same reason. For each job with at least `min_runs` runs (default 10):
+many runs moves only when the job itself got slower. Runner queue and slot wait are
+excluded from the budget for the same reason. For each job with at least `min_runs`
+runs (default 10):
 
 - median work over its budget fails, naming the median, the budget and the job's three
   slowest steps by median;

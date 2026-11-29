@@ -118,16 +118,23 @@ def attributes(paths: list[str], rev: str | None) -> dict[str, dict[str, str]]:
     """
     if not paths:
         return {}
-    # core.attributesFile is set outside the repository, so it is ignored here as in the diff.
-    args = ["-c", f"core.attributesFile={os.devnull}", "check-attr", "-z", "--stdin", "--cached", *ATTRIBUTES]
-    stdin = "\0".join(paths).encode(errors="surrogateescape") + b"\0"
     if rev is None:
-        out = git(*args, input=stdin)
-    else:
-        with tempfile.TemporaryDirectory() as tmp:
-            env = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
-            git("read-tree", rev, env=env)
-            out = git(*args, env=env, input=stdin)
+        return _attributes(paths, "--cached", *ATTRIBUTES)
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
+        git("read-tree", rev, env=env)
+        return _attributes(paths, "--cached", *ATTRIBUTES, env=env)
+
+
+def worktree_attributes(paths: list[str], *names: str) -> dict[str, dict[str, str]]:
+    """Read the named attributes for repo-relative paths in the working tree."""
+    return _attributes(paths, *names) if paths else {}
+
+
+def _attributes(paths: list[str], *args: str, env: dict[str, str] | None = None) -> dict[str, dict[str, str]]:
+    # core.attributesFile is set outside the repository, so it is ignored here as in the diff.
+    stdin = "\0".join(paths).encode(errors="surrogateescape") + b"\0"
+    out = git("-c", f"core.attributesFile={os.devnull}", "check-attr", "-z", "--stdin", *args, env=env, input=stdin)
     fields = out.decode(errors="surrogateescape").split("\0")
     result: dict[str, dict[str, str]] = {p: {} for p in paths}
     for i in range(0, len(fields) - 2, 3):

@@ -261,6 +261,7 @@ is a config error.
 | `madge` | import cycles under a JavaScript or TypeScript `root`, by `count` (below) | `root`; `count` (`cycles`), `cwd`, `extensions` (`ts,tsx`), `ts_config` |
 | `knip` | unused files plus every issue entry in knip 5's or 6's JSON report, each enum or class member counted once; a row's `file` and `owners` are not issues | `cwd` |
 | `over_cap` | tracked files over the file-size cap that the cap does not skip | none |
+| `pattern` | matches of a multiline regex in the tracked text files under `paths`, or with `count = "files"` the files holding one | `pattern`, `paths`; `count` (`matches`), `cwd` |
 | `recorded` | a value stored with `record`, never measured | none |
 
 grimp and madge each give repo-gates the import graph (module to the modules it
@@ -275,6 +276,25 @@ package or root for all three counts.
 A madge metric without `count` counts `cycles`. Before repo-gates counted components it
 counted the chains `madge --circular` printed; each component holds at least one of
 those chains, so a baseline recorded as chains is never below the component count.
+
+A `pattern` metric ratchets a migration that no linter covers, such as reads of a
+CSS custom property being retired:
+
+```toml
+[metrics.metric."web.shipped_token_reads"]
+tool = "pattern"
+pattern = 'var\(--(fog|fog-2|line-2)(?![\w-])'
+paths = ["web/ui-src", "src/app/static"]
+target = 0
+```
+
+The metric uses Python's `re` syntax, as do `pattern` ignore lists, and rejects POSIX
+bracket classes such as `[[:digit:]]` when loading the config. The metric counts each
+tracked regular file once, including during a merge, and skips symlinked paths and
+files under symlinked directories. A file is skipped as binary if Git attributes
+mark it `binary`, `-text`, or `-diff`, or if a NUL byte appears in its first 8,000 bytes.
+`paths` are Git pathspecs relative to `cwd`. A pathspec that matches no tracked file
+is an error (exit 2).
 
 A vulture run that writes to stderr is an error (exit 2): vulture reports a file it
 cannot parse there, such as one with a misplaced `# type:` comment, and leaves its

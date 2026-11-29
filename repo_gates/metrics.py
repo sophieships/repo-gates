@@ -31,9 +31,9 @@ from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
-from . import file_size, gitio
+from . import classes, file_size, gitio
 from .config import PATH as CONFIG_PATH
-from .config import Config, IgnoreList, Metric, Metrics, regular_file
+from .config import Config, IgnoreList, Metric, Metrics, first_symlink, regular_file
 from .gitio import GateError
 
 PYTHON = ("uv", "run", "--quiet", "--no-sync", "python")
@@ -249,6 +249,8 @@ class Measurer:
                                           cwd, ok_codes=(0, 1)))
         if tool == "over_cap":
             return over_cap_files(self.root)
+        if tool == "pattern":
+            return pattern_count(self.root, cwd, options)
         raise GateError(f"{tool} metrics are recorded with `repo-gates metrics record`, not measured")
 
     def _graph_json(self, metric: Metric, cwd: Path) -> str:
@@ -410,6 +412,36 @@ def over_cap_files(root: Path) -> int:
     attrs = gitio.attributes(paths, None)
     return sum(1 for p in paths if not file_size.is_skipped(attrs.get(p, {}))
                and (root / p).is_file() and (root / p).stat().st_size > file_size.CAP)
+
+
+def pattern_count(root: Path, cwd: Path, options: dict) -> int:
+    """Count the matches of a multiline regex, or the files holding one, in the tracked
+    text files under paths. A pathspec that matches no tracked file is an error: a typo
+    would otherwise record 0 and ratchet nothing."""
+    if first_symlink(root, cwd.relative_to(root)):
+        return 0
+    listed = gitio.git("-C", str(cwd), "ls-files", "--stage", "--full-name", "-z", "--error-unmatch",
+                       "--", *options["paths"]).decode(errors="surrogateescape")
+    paths = {}
+    for entry in filter(None, listed.split("\0")):
+        info, rel = entry.split("\t", 1)
+        mode, _, _ = info.split()
+        if mode in ("100644", "100755"):
+            paths[rel] = root / rel
+    attributes = gitio.worktree_attributes(list(paths), "binary", "diff", "text")
+    regex = re.compile(options["pattern"], re.MULTILINE)
+    counts = []
+    for rel, path in paths.items():
+        attrs = attributes[rel]
+        if classes.is_binary(attrs) or attrs["text"] == "unset":
+            continue
+        if first_symlink(root, Path(rel)) or not path.is_file():
+            continue
+        data = path.read_bytes()
+        # git's own test for a binary file: a NUL in the first 8,000 bytes.
+        if b"\0" not in data[:8000]:
+            counts.append(len(regex.findall(data.decode(errors="replace"))))
+    return sum(1 for n in counts if n) if options["count"] == "files" else sum(counts)
 
 
 def split_file_coupling(groups: dict[str, list[str]]) -> dict[str, float]:

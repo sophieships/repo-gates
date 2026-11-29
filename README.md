@@ -23,7 +23,7 @@ uvx --from "git+https://github.com/sophieships/repo-gates@<sha>" repo-gates size
 On the branch that added this section it printed:
 
 ```
-new 32 · moved 0 · deleted 2 · tests 1 · docs 57 · generated 0 (checkpoint 600, block 1,200)
+new 32 · moved 0 · deleted 2 · tests 11 · docs 57 · generated 0 (checkpoint 600, block 1,200)
       30 new      0 moved  .github/workflows/ci.yml
        2 new      0 moved  repo_gates/size.py
 ```

@@ -249,6 +249,8 @@ class Measurer:
                                           cwd, ok_codes=(0, 1)))
         if tool == "over_cap":
             return over_cap_files(self.root)
+        if tool == "pattern":
+            return pattern_count(cwd, options)
         raise GateError(f"{tool} metrics are recorded with `repo-gates metrics record`, not measured")
 
     def _graph_json(self, metric: Metric, cwd: Path) -> str:
@@ -410,6 +412,24 @@ def over_cap_files(root: Path) -> int:
     attrs = gitio.attributes(paths, None)
     return sum(1 for p in paths if not file_size.is_skipped(attrs.get(p, {}))
                and (root / p).is_file() and (root / p).stat().st_size > file_size.CAP)
+
+
+def pattern_count(cwd: Path, options: dict) -> int:
+    """Count the matches of a multiline regex, or the files holding one, in the tracked
+    text files under paths. A pathspec that matches no tracked file is an error: a typo
+    would otherwise record 0 and ratchet nothing."""
+    regex = re.compile(options["pattern"], re.MULTILINE)
+    listed = gitio.text("-C", str(cwd), "ls-files", "-z", "--error-unmatch", "--", *options["paths"])
+    counts = []
+    for rel in filter(None, listed.split("\0")):
+        path = cwd / rel
+        if path.is_symlink() or not path.is_file():
+            continue
+        data = path.read_bytes()
+        # git's own test for a binary file: a NUL in the first 8,000 bytes.
+        if b"\0" not in data[:8000]:
+            counts.append(len(regex.findall(data.decode(errors="replace"))))
+    return sum(1 for n in counts if n) if options["count"] == "files" else sum(counts)
 
 
 def split_file_coupling(groups: dict[str, list[str]]) -> dict[str, float]:

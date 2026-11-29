@@ -577,7 +577,12 @@ with open(os.path.join(opt("--output", "."), "jscpd-report.json"), "w") as f:
                                ('tool = "knip"\npaths = ["src"]\n', "unknown key paths"),
                                ('tool = "knip"\ndirection = "up"\n', "direction must be lower or higher"),
                                ('tool = ["knip"]\n', "tool must be one of grimp, vulture"),
-                               ('tool = { name = "knip" }\n', "tool must be one of grimp, vulture")):
+                               ('tool = { name = "knip" }\n', "tool must be one of grimp, vulture"),
+                               ('tool = "pattern"\npaths = ["src"]\n', "missing key pattern"),
+                               ('tool = "pattern"\npattern = "x"\npaths = ["src"]\ncount = "lines"\n',
+                                "count must be matches or files"),
+                               ('tool = "pattern"\npattern = "(fog"\npaths = ["src"]\n',
+                                "pattern is not a regular expression")):
             with self.subTest(table=table):
                 self.write(".repo-gates.toml", f'[metrics]\nbaseline = "b.json"\n[metrics.metric."x"]\n{table}')
 
@@ -1077,6 +1082,85 @@ class ShadowedTools(RepoCase):
 
         self.assertEqual(result.code, 0, result.err)
         self.assertEqual(json.loads(result.out)["metrics"], {"dead": 2, "cycles": 1})
+
+
+PATTERN_CONFIG = """\
+[metrics]
+baseline = "metrics.json"
+
+[metrics.metric."web.old_token_reads"]
+tool = "pattern"
+pattern = 'var\\(--(fog|line-2)(?![\\w-])'
+paths = ["ui"]
+target = 0
+
+[metrics.metric."web.old_token_files"]
+tool = "pattern"
+pattern = 'var\\(--(fog|line-2)(?![\\w-])'
+paths = ["ui"]
+count = "files"
+target = 0
+"""
+
+
+class PatternMetric(RepoCase):
+    def setUp(self):
+        super().setUp()
+        self.write(".repo-gates.toml", PATTERN_CONFIG)
+        self.write("ui/idle.css", ".a { color: var(--fog); }\n.b { color: var(--fog-2); }\n"
+                                  ".c { background: var(--line-2); border: 1px solid var(--line-2); }\n")
+        self.write("ui/rows.css", ".d { color: var(--text-2); }\n")
+        self.write("docs/notes.md", "var(--fog) outside the paths\n")
+        self.commit()
+
+    def measured(self) -> dict:
+        result = self.cli("metrics", "measure")
+        self.assertEqual(result.code, 0, result.err)
+        return json.loads(result.out)["metrics"]
+
+    def test_counts_each_match_or_each_file_holding_one(self):
+        # --fog-2 is a different property, so a match may not end inside it.
+        self.assertEqual(self.measured(), {"web.old_token_reads": 3, "web.old_token_files": 1})
+
+    def test_untracked_ignored_binary_and_symlinked_files_do_not_count(self):
+        self.write(".gitignore", "ui/build/\n")
+        self.commit()
+        self.write("ui/draft.css", ".e { color: var(--fog); }\n")
+        self.write("ui/build/bundle.css", ".f { color: var(--fog); }\n")
+        with open(os.path.join(self.repo, "ui/sprite.bin"), "wb") as f:
+            f.write(b"\0var(--fog)\n")
+        os.symlink("../docs/notes.md", os.path.join(self.repo, "ui/notes.md"))
+        git(self.repo, "add", "ui/sprite.bin", "ui/notes.md")
+
+        self.assertEqual(self.measured(), {"web.old_token_reads": 3, "web.old_token_files": 1})
+
+    def test_a_new_match_fails_check_and_a_removed_one_tightens_the_baseline(self):
+        self.assertEqual(self.cli("metrics", "measure", "--out", "metrics.json").code, 0)
+        self.write("ui/rows.css", ".d { color: var(--fog); }\n")
+        self.commit()
+
+        failed = self.cli("metrics", "check")
+
+        self.assertEqual(failed.code, 1)
+        self.assertIn("web.old_token_reads: 4 is worse than the baseline 3 (target 0)", failed.out)
+        self.assertIn("web.old_token_files: 2 is worse than the baseline 1 (target 0)", failed.out)
+
+        self.write("ui/rows.css", ".d { color: var(--text-2); }\n")
+        self.write("ui/idle.css", ".a { color: var(--fog); }\n")
+        self.commit()
+
+        self.assertEqual(self.cli("metrics", "tighten").code, 0)
+        with open(os.path.join(self.repo, "metrics.json")) as f:
+            baseline = json.load(f)["metrics"]
+        self.assertEqual((baseline["web.old_token_reads"], baseline["web.old_token_files"]), (1, 1))
+
+    def test_a_path_that_matches_no_tracked_file_is_an_error(self):
+        self.write(".repo-gates.toml", PATTERN_CONFIG.replace('paths = ["ui"]', 'paths = ["iu"]', 1))
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("did not match any file", result.err)
 
 
 if __name__ == "__main__":

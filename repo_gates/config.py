@@ -64,6 +64,7 @@ METRIC_TOOLS = {
     "madge": ({"root"}, {"cwd", "extensions", "ts_config", "count"}),
     "knip": (set(), {"cwd"}),
     "over_cap": (set(), set()),
+    "pattern": ({"pattern", "paths"}, {"cwd", "count"}),
     "recorded": (set(), set()),
 }
 IGNORE_KINDS = {
@@ -74,6 +75,7 @@ IGNORE_KINDS = {
 OPTION_TYPES = {"paths": list, "keys": list, "ignore_decorators": list, "ignore_field_bases": list,
                 "min_confidence": int}
 CYCLE_COUNTS = ("cycles", "modules", "edges")
+PATTERN_COUNTS = ("matches", "files")
 DIRECTIONS = ("lower", "higher")
 
 
@@ -261,6 +263,14 @@ def _metrics(data: dict, where: str) -> Metrics | None:
             options.setdefault("count", "cycles")
         if tool in ("grimp", "madge") and options["count"] not in CYCLE_COUNTS:
             raise GateError(f"{at}: count must be cycles, modules or edges, got {options['count']!r}")
+        if tool == "pattern":
+            options.setdefault("count", "matches")
+            if options["count"] not in PATTERN_COUNTS:
+                raise GateError(f"{at}: count must be matches or files, got {options['count']!r}")
+            try:
+                re.compile(options["pattern"])
+            except re.error as exc:
+                raise GateError(f"{at}: pattern is not a regular expression: {exc}") from exc
         if "cwd" in options:
             _repo_path(options["cwd"], "cwd", at)
         metrics[name] = Metric(tool=tool, direction=direction, target=target, options=options)

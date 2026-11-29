@@ -242,6 +242,7 @@ is a config error.
 | `madge` | import cycles under a JavaScript or TypeScript `root`, by `count` (below) | `root`; `count` (`cycles`), `cwd`, `extensions` (`ts,tsx`), `ts_config` |
 | `knip` | unused files plus every issue entry in knip 5's or 6's JSON report, each enum or class member counted once; a row's `file` and `owners` are not issues | `cwd` |
 | `over_cap` | tracked files over the file-size cap that the cap does not skip | none |
+| `pattern` | matches of a multiline regex (Python syntax, as for a `pattern` ignore list) in the tracked text files under `paths`, or with `count = "files"` the files holding one | `pattern`, `paths`; `count` (`matches`), `cwd` |
 | `recorded` | a value stored with `record`, never measured | none |
 
 grimp and madge each give repo-gates the import graph (module to the modules it
@@ -256,6 +257,22 @@ package or root for all three counts.
 A madge metric without `count` counts `cycles`. Before repo-gates counted components it
 counted the chains `madge --circular` printed; each component holds at least one of
 those chains, so a baseline recorded as chains is never below the component count.
+
+A `pattern` metric ratchets a migration that no linter covers, such as reads of a
+CSS custom property being retired:
+
+```toml
+[metrics.metric."web.shipped_token_reads"]
+tool = "pattern"
+pattern = 'var\(--(fog|fog-2|line-2)(?![\w-])'
+paths = ["web/ui-src", "src/app/static"]
+target = 0
+```
+
+`paths` are git pathspecs relative to `cwd`, and only tracked files count, so an
+untracked or ignored file never changes the number. A pathspec that matches no tracked
+file is an error (exit 2), a symlink is skipped, and so is a file git would call binary
+(a NUL byte in its first 8,000 bytes).
 
 A vulture run that writes to stderr is an error (exit 2): vulture reports a file it
 cannot parse there, such as one with a misplaced `# type:` comment, and leaves its

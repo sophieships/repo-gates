@@ -2,6 +2,7 @@
  "runs": [
   {
    "id": 44017263785,
+   "check_suite_id": 101,
    "event": "pull_request",
    "conclusion": "success",
    "created_at": "2026-11-17T04:27:04Z",
@@ -11,6 +12,7 @@
   },
   {
    "id": 44016981744,
+   "check_suite_id": 102,
    "event": "pull_request",
    "conclusion": "success",
    "created_at": "2026-11-17T04:24:38Z",
@@ -20,6 +22,7 @@
   },
   {
    "id": 44012346174,
+   "check_suite_id": 103,
    "event": "pull_request",
    "conclusion": "success",
    "created_at": "2026-11-17T03:44:53Z",
@@ -29,6 +32,7 @@
   },
   {
    "id": 44011951619,
+   "check_suite_id": 104,
    "event": "pull_request",
    "conclusion": "success",
    "created_at": "2026-11-17T03:41:21Z",
@@ -40,6 +44,7 @@
  "jobs": {
   "44017263785": [
    {
+    "id": 201,
     "name": "changes",
     "conclusion": "success",
     "created_at": "2026-11-17T04:27:05Z",
@@ -87,6 +92,7 @@
     ]
    },
    {
+    "id": 202,
     "name": "Rust core",
     "conclusion": "skipped",
     "created_at": "2026-11-17T04:27:16Z",
@@ -99,6 +105,7 @@
   ],
   "44016981744": [
    {
+    "id": 203,
     "name": "changes",
     "conclusion": "success",
     "created_at": "2026-11-17T04:24:38Z",
@@ -146,6 +153,7 @@
     ]
    },
    {
+    "id": 204,
     "name": "Rust core",
     "conclusion": "skipped",
     "created_at": "2026-11-17T04:24:49Z",
@@ -158,6 +166,7 @@
   ],
   "44012346174": [
    {
+    "id": 205,
     "name": "changes",
     "conclusion": "success",
     "created_at": "2026-11-17T03:45:04Z",
@@ -205,6 +214,7 @@
     ]
    },
    {
+    "id": 206,
     "name": "Rust core",
     "conclusion": "success",
     "created_at": "2026-11-17T03:45:13Z",
@@ -288,6 +298,7 @@
     ]
    },
    {
+    "id": 206,
     "name": "Rust core",
     "conclusion": "success",
     "created_at": "2026-11-17T03:53:38Z",
@@ -371,6 +382,7 @@
     ]
    },
    {
+    "id": 205,
     "name": "changes",
     "conclusion": "success",
     "created_at": "2026-11-17T03:53:38Z",
@@ -420,6 +432,7 @@
   ],
   "44011951619": [
    {
+    "id": 207,
     "name": "changes",
     "conclusion": "success",
     "created_at": "2026-11-17T03:41:22Z",
@@ -467,6 +480,7 @@
     ]
    },
    {
+    "id": 208,
     "name": "Rust core",
     "conclusion": "skipped",
     "created_at": "2026-11-17T03:41:47Z",

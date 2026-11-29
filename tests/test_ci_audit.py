@@ -16,7 +16,6 @@ import json
 import os
 import unittest
 from unittest import mock
-from urllib.parse import parse_qs, urlsplit
 
 from tests.helpers import FakeGitHub, RepoCase
 
@@ -25,43 +24,57 @@ with open(os.path.join(os.path.dirname(__file__), "fixtures", "ci_audit_runs.jso
 RUNS = FIXTURE["runs"]
 RUN_ENV = {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "sophieships/app", "GITHUB_RUN_ID": "99"}
 
-HEADER = "job        n  wait p50  wait p95  setup p50  setup p95  run p50  run p95  work p50  budget  status"
+HEADER = ("job        n  wait p50  wait p95  slot wait p50  setup p50  setup p95  run p50  run p95  work p50  "
+          "budget  status")
 
 
 def rust_row(budget: str, status: str) -> str:
-    return ("Rust core  1" + " " * 9 + "1" + " " * 9 + "1" + " " * 10 + "7" + " " * 10 + "7" + " " * 6 + "140"
+    return ("Rust core  1" + " " * 9 + "1" + " " * 9 + "1" + " " * 14 + "0" + " " * 10 + "7" + " " * 10 + "7" + " " * 6 + "140"
             + " " * 6 + "140" + " " * 7 + "147" + " " * (8 - len(budget)) + budget + "  " + status)
 
 
 def changes_row(budget: str, status: str) -> str:
-    return ("changes    4" + " " * 9 + "2" + " " * 8 + "17" + " " * 10 + "3" + " " * 10 + "3" + " " * 6 + "4.5"
+    return ("changes    4" + " " * 9 + "2" + " " * 8 + "17" + " " * 14 + "0" + " " * 10 + "3" + " " * 10 + "3" + " " * 6 + "4.5"
             + " " * 8 + "5" + " " * 7 + "7.5" + " " * (8 - len(budget)) + budget + "  " + status)
 
 
 class FakeActions(FakeGitHub):
-    """Serves the recorded runs page by page, their jobs, and the issue commands."""
+    """Serves workflow runs, jobs, check runs, annotations, and the issue commands."""
 
-    def __init__(self, pages=None, open_issues=()):
+    def __init__(self, pages=None, open_issues=(), jobs=None, check_counts=None, annotations=None):
         super().__init__()
         self.pages = pages if pages is not None else [RUNS]
         self.open_issues = list(open_issues)
+        self.jobs = jobs if jobs is not None else FIXTURE["jobs"]
+        self.check_counts = check_counts or {}
+        self.annotations = annotations or {}
 
     def __call__(self, *args):
         self.calls.append(args)
         if args[0] == "api":
-            url = urlsplit(args[1])
-            if url.path.endswith("/runs"):
-                page = int(parse_qs(url.query)["page"][0])
+            _, key, resource = args[3].rsplit("/", 2)
+            if resource == "runs":
+                fields = dict(field.split("=", 1) for field in args[5::2])
+                page = int(fields["page"])
                 return json.dumps({"workflow_runs": self.pages[page - 1] if page <= len(self.pages) else []})
-            return json.dumps({"jobs": FIXTURE["jobs"][url.path.split("/")[-2]]})
+            if resource == "jobs":
+                return json.dumps({"jobs": self.jobs[key]})
+            if resource == "check-runs":
+                return json.dumps({"check_runs": [
+                    {"id": job, "output": {"annotations_count": count}}
+                    for job, count in self.check_counts.get(int(key), {}).items()
+                ]})
+            if resource == "annotations":
+                return json.dumps(self.annotations[int(key)])
+            raise AssertionError(f"Unexpected API call: {args}")
         if args[:2] == ("issue", "list"):
             return json.dumps(self.open_issues)
         if args[:2] == ("issue", "create"):
             return "https://github.com/sophieships/app/issues/31\n"
         return ""
 
-    def job_calls(self):
-        return [c for c in self.calls if c[0] == "api" and "/jobs?" in c[1]]
+    def api_ids(self, resource):
+        return sorted(int(c[3].split("/")[-2]) for c in self.calls if c[0] == "api" and c[3].endswith(f"/{resource}"))
 
     def issue_calls(self):
         return [c for c in self.calls if c[0] == "issue"]
@@ -96,6 +109,8 @@ class CiAudit(RepoCase):
             HEADER,
             rust_row("-", "not enough runs"),
             changes_row("-", "no budget"),
+            "",
+            "GitHub-hosted jobs excluded from budgets: 0",
             "",
             "Whole-run wall time, first-attempt runs with a measured job:",
             "  pull_request: n 3, p50 11 s, p95 25 s",
@@ -135,8 +150,8 @@ class CiAudit(RepoCase):
         result = self.audit(config)
 
         self.assertEqual(result.code, 0)
-        self.assertIn("Old job" + " " * 4 + "-" * 1 + " " * 9 + "-" + " " * 9 + "-" + " " * 10 + "-" + " " * 10 + "-"
-                      + " " * 8 + "-" + " " * 8 + "-" + " " * 9 + "-" + " " * 6 + "30  no longer runs",
+        self.assertIn("Old job    -         -         -              -          -          -        -        -"
+                      "         -      30  no longer runs",
                       result.out.splitlines())
         self.assertIn(changes_row("20", "ok"), result.out.splitlines())
         self.assertIn("Whole-run wall time, first-attempt runs with a budgeted job:\n"
@@ -170,6 +185,49 @@ class CiAudit(RepoCase):
                                              '[ci_budget.jobs."ci.yml"]\n"Rust core" = 184\n"changes" = 10\n')
         self.assertIn("2 budgets for ci.yml; 0 lowered, 0 removed, 2 added.", result.out)
 
+    def test_github_hosted_jobs_are_excluded_from_the_budget_and_annotation_reads(self):
+        jobs = FIXTURE["jobs"].copy()
+        jobs["44017263785"] = [dict(jobs["44017263785"][0], runner_group_name="GitHub Actions"),
+                               jobs["44017263785"][1]]
+        github = FakeActions(jobs=jobs, check_counts={101: {201: 1, 202: 1}})
+        config = '[ci_budget]\nmin_runs = 2\n[ci_budget.jobs."ci.yml"]\nchanges = 7\n'
+
+        result = self.audit(config, github=github)
+
+        self.assertEqual(result.code, 0)
+        self.assertRegex(result.out, r"(?m)^changes +3 +2 +17 +0 +3 +3 +4 +5 +7 +7 +ok$")
+        self.assertIn("GitHub-hosted jobs excluded from budgets: 1", result.out.splitlines())
+        self.assertEqual(github.api_ids("annotations"), [])
+
+    def test_slot_waits_are_summed_and_reduce_run_time_and_updated_budgets(self):
+        github = FakeActions(check_counts={101: {201: 1}, 103: {205: 0, 206: 2}}, annotations={
+            201: [{"title": "Host slot wait", "message": "Waited 12 s for host slot 'build'."}],
+            206: [{"title": "Host slot wait", "message": "Waited 10 s for host slot 'build'."},
+                  {"title": "Host slot wait", "message": "Waited 17 s for host slot 'test'."}],
+        })
+        config = '[ci_budget]\nmin_runs = 1\n[ci_budget.jobs."ci.yml"]\n"Rust core" = 170\nchanges = 20\n'
+
+        result = self.audit(config, "--update", github=github)
+
+        self.assertEqual(result.code, 0)
+        self.assertRegex(result.out, r"(?m)^Rust core +1 +1 +1 +27 +7 +7 +113 +113 +120 +150 +ok$")
+        self.assertRegex(result.out, r"(?m)^changes +4 +2 +17 +0 +3 +3 +4 +5 +6\.5 +9 +ok$")
+        self.assertIn('"Rust core" = 150\n"changes" = 9\n', self.config_text())
+        self.assertEqual(github.api_ids("annotations"), [201, 206])
+
+    def test_annotations_with_other_titles_or_messages_do_not_reduce_work_time(self):
+        github = FakeActions(check_counts={103: {206: 2}}, annotations={
+            206: [{"title": "Other wait", "message": "Waited 17 s for host slot 'test'."},
+                  {"title": "Host slot wait", "message": "Waited 17 s for host slot 'test'. Extra text."}],
+        })
+        config = '[ci_budget]\nmin_runs = 1\n[ci_budget.jobs."ci.yml"]\n"Rust core" = 140\nchanges = 10\n'
+
+        result = self.audit(config, github=github)
+
+        self.assertEqual(result.code, 1)
+        self.assertIn(rust_row("140", "over budget"), result.out.splitlines())
+        self.assertEqual(github.api_ids("annotations"), [206])
+
     def test_a_job_record_repeated_across_attempts_or_pages_counts_once(self):
         # The second page repeats the third run, as when a run completes while paging.
         github = FakeActions(pages=[RUNS[:3], RUNS[2:]])
@@ -178,7 +236,8 @@ class CiAudit(RepoCase):
 
         self.assertIn(rust_row("-", "not enough runs"), result.out.splitlines())
         self.assertIn(changes_row("-", "no budget"), result.out.splitlines())
-        self.assertEqual(sorted(c[1].split("/")[-2] for c in github.job_calls()), sorted(str(r["id"]) for r in RUNS))
+        self.assertEqual(github.api_ids("jobs"), [44011951619, 44012346174, 44016981744, 44017263785])
+        self.assertEqual(github.api_ids("check-runs"), [101, 102, 103, 104])
 
     def test_runs_limits_the_runs_read_and_event_filters_the_list(self):
         github = FakeActions()
@@ -186,10 +245,11 @@ class CiAudit(RepoCase):
         result = self.audit("", "--runs", "2", "--event", "pull_request", github=github)
 
         self.assertIn("ci-audit ci.yml: 2 completed runs (pull_request), seconds", result.out)
-        self.assertEqual(len(github.job_calls()), 2)
-        query = parse_qs(urlsplit(github.calls[0][1]).query)
-        self.assertEqual((query["event"], query["status"]), (["pull_request"], ["completed"]))
-        self.assertTrue(github.calls[0][1].startswith("repos/{owner}/{repo}/actions/workflows/ci.yml/runs?"))
+        self.assertEqual(len(github.api_ids("jobs")), 2)
+        self.assertEqual(github.api_ids("check-runs"), [101, 102])
+        self.assertEqual(github.calls[0][3], "repos/{owner}/{repo}/actions/workflows/ci.yml/runs")
+        self.assertIn("event=pull_request", github.calls[0])
+        self.assertIn("status=completed", github.calls[0])
 
     def test_a_failed_audit_opens_an_issue_when_none_with_the_title_is_open(self):
         github = FakeActions(open_issues=[{"number": 7, "title": "CI over budget (October)"}])

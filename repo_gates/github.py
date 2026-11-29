@@ -69,7 +69,7 @@ def gh(*args: str) -> str:
     raise GateError(
         f"gh {args[0]} {args[1] if len(args) > 1 else ''} failed: {proc.stderr.strip()}\n"
         "In Actions, give the job permissions contents: read, pull-requests: read and "
-        "issues: read (ci-audit: actions: read and issues: write), and pass GH_TOKEN. "
+        "issues: read (ci-audit: actions: read, checks: read and issues: write), and pass GH_TOKEN. "
         "Locally, run gh auth login."
     )
 

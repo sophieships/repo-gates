@@ -1,10 +1,8 @@
 """`repo-gates ci-audit`: hold each CI job's median work time to a committed budget.
 
-Reads the last N completed runs of one workflow with their jobs and steps, and splits
-every job that concluded success or failure into wait (created to started: the queue),
-setup (steps whose name matches SETUP_PATTERNS or [ci_budget] setup_patterns) and run
-(the rest). The budget applies to setup + run, the job's own duration, at the median:
-the runners share one host, so a single run's time varies 2-3x with load.
+Reads the last N completed runs of one workflow with their jobs and steps. The budget
+applies to median setup + run time for jobs that concluded success or failure on the
+runner host. It excludes the runner queue and time spent waiting for host slots.
 
 A job record repeated across attempts or pages is counted once, keyed on
 (name, started_at, runner_name).
@@ -20,7 +18,7 @@ import statistics
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
-from urllib.parse import quote, urlencode
+from urllib.parse import quote
 
 from . import config, github, guard, tomltable
 from .gitio import GateError
@@ -34,12 +32,15 @@ SETUP_PATTERNS = (
 )
 HEADROOM = 1.25  # --update sets a budget to ceil(median work x HEADROOM)
 THREADS = 6
-COLUMNS = ("n", "wait p50", "wait p95", "setup p50", "setup p95", "run p50", "run p95", "work p50", "budget")
+HOST_SLOT_WAIT = re.compile(r"Waited ([0-9]+) s for host slot '.+'\.")
+COLUMNS = ("n", "wait p50", "wait p95", "slot wait p50", "setup p50", "setup p95", "run p50", "run p95",
+           "work p50", "budget")
 
 
 @dataclass
 class Samples:
     wait: list[float] = field(default_factory=list)
+    slot_wait: list[float] = field(default_factory=list)
     setup: list[float] = field(default_factory=list)
     run: list[float] = field(default_factory=list)
     steps: dict[str, list[float]] = field(default_factory=dict)
@@ -65,16 +66,15 @@ def _num(value: float | None) -> str:
     return "-" if value is None else f"{value:,g}"
 
 
-def fetch(workflow: str, count: int, event: str | None) -> list[tuple[dict, list[dict]]]:
-    """The last count completed runs of workflow, each with its jobs (every attempt).
-    One call per run plus the paged run list: the API's hourly limit is shared."""
-    base = f"repos/{{owner}}/{{repo}}/actions/workflows/{quote(workflow, safe='')}/runs"
+def fetch(workflow: str, count: int, event: str | None,
+          pool: ThreadPoolExecutor) -> tuple[list[tuple[dict, list[dict]]], set[int]]:
+    base = f"actions/workflows/{quote(workflow, safe='')}/runs"
     runs, seen, page = [], set(), 1
     while len(runs) < count:
-        query = {"status": "completed", "per_page": min(count, 100), "page": page}
+        query = {"status": "completed", "per_page": str(min(count, 100)), "page": str(page)}
         if event:
             query["event"] = event
-        batch = json.loads(github.gh("api", f"{base}?{urlencode(query)}")).get("workflow_runs") or []
+        batch = github.api(base, fields=query).get("workflow_runs") or []
         if not batch:
             break
         # A run that completes while paging shifts the pages, so one may come twice.
@@ -82,17 +82,21 @@ def fetch(workflow: str, count: int, event: str | None) -> list[tuple[dict, list
         page += 1
     runs = runs[:count]
 
-    def jobs(run: dict) -> list[dict]:
-        out = github.gh("api", f"repos/{{owner}}/{{repo}}/actions/runs/{run['id']}/jobs?filter=all&per_page=100")
-        return json.loads(out)["jobs"]
+    def details(run: dict) -> tuple[list[dict], set[int]]:
+        fields = {"filter": "all", "per_page": "100"}
+        jobs = github.api(f"actions/runs/{run['id']}/jobs", fields=fields)["jobs"]
+        checks = github.api(f"check-suites/{run['check_suite_id']}/check-runs", fields=fields)["check_runs"]
+        return jobs, {c["id"] for c in checks if c["output"]["annotations_count"] > 0}
 
-    with ThreadPoolExecutor(THREADS) as pool:
-        return list(zip(runs, pool.map(jobs, runs)))
+    runs_with_jobs, annotated = [], set()
+    for run, (jobs, check_ids) in zip(runs, pool.map(details, runs)):
+        runs_with_jobs.append((run, jobs))
+        annotated.update(check_ids)
+    return runs_with_jobs, annotated
 
 
-def measure(runs: list[tuple[dict, list[dict]]], patterns: tuple[str, ...]) -> dict[str, Samples]:
-    setup = re.compile("|".join(f"(?:{p})" for p in patterns), re.IGNORECASE)
-    jobs: dict[str, Samples] = {}
+def select_jobs(runs: list[tuple[dict, list[dict]]]) -> tuple[list[dict], int]:
+    counted, hosted = [], 0
     seen = set()
     for _, run_jobs in runs:
         for job in run_jobs:
@@ -101,18 +105,40 @@ def measure(runs: list[tuple[dict, list[dict]]], patterns: tuple[str, ...]) -> d
                     or not job.get("completed_at") or key in seen:
                 continue
             seen.add(key)
-            s = jobs.setdefault(job["name"], Samples())
-            in_setup = 0.0
-            for step in job.get("steps") or []:
-                if step.get("conclusion") == "skipped" or not step.get("started_at") or not step.get("completed_at"):
-                    continue
-                seconds = _seconds(step["started_at"], step["completed_at"])
-                s.steps.setdefault(step["name"], []).append(seconds)
-                if setup.match(step["name"]):
-                    in_setup += seconds
-            s.wait.append(max(0.0, _seconds(job["created_at"], job["started_at"])))
-            s.setup.append(in_setup)
-            s.run.append(_seconds(job["started_at"], job["completed_at"]) - in_setup)
+            if job.get("runner_group_name") == "GitHub Actions":
+                hosted += 1
+            else:
+                counted.append(job)
+    return counted, hosted
+
+
+def host_slot_wait(job_id: int) -> int:
+    annotations = github.api(f"check-runs/{job_id}/annotations", fields={"per_page": "100"})
+    seconds = 0
+    for annotation in annotations:
+        if annotation["title"] == "Host slot wait" and (match := HOST_SLOT_WAIT.fullmatch(annotation["message"])):
+            seconds += int(match[1])
+    return seconds
+
+
+def measure(counted: list[dict], slot_waits: dict[int, int], patterns: tuple[str, ...]) -> dict[str, Samples]:
+    setup = re.compile("|".join(f"(?:{p})" for p in patterns), re.IGNORECASE)
+    jobs: dict[str, Samples] = {}
+    for job in counted:
+        s = jobs.setdefault(job["name"], Samples())
+        in_setup = 0.0
+        for step in job.get("steps") or []:
+            if step.get("conclusion") == "skipped" or not step.get("started_at") or not step.get("completed_at"):
+                continue
+            seconds = _seconds(step["started_at"], step["completed_at"])
+            s.steps.setdefault(step["name"], []).append(seconds)
+            if setup.match(step["name"]):
+                in_setup += seconds
+        slot_wait = slot_waits.get(job["id"], 0)
+        s.wait.append(max(0.0, _seconds(job["created_at"], job["started_at"])))
+        s.slot_wait.append(slot_wait)
+        s.setup.append(in_setup)
+        s.run.append(max(0.0, _seconds(job["started_at"], job["completed_at"]) - in_setup - slot_wait))
     return jobs
 
 
@@ -167,12 +193,13 @@ def judge(jobs: dict[str, Samples], budgets: dict[str, int], min_runs: int,
 
 
 def report(workflow: str, runs: list, jobs: dict[str, Samples], budgets: dict[str, int],
-           status: dict[str, str], failures: list[str], event: str | None) -> str:
+           status: dict[str, str], failures: list[str], event: str | None, hosted: int) -> str:
     rows = []
     for name in sorted(status):
         s = jobs.get(name)
-        cells = [len(s.run), statistics.median(s.wait), p95(s.wait), statistics.median(s.setup), p95(s.setup),
-                 statistics.median(s.run), p95(s.run), s.work()] if s else [None] * 8
+        cells = [len(s.run), statistics.median(s.wait), p95(s.wait), statistics.median(s.slot_wait),
+                 statistics.median(s.setup), p95(s.setup), statistics.median(s.run), p95(s.run),
+                 s.work()] if s else [None] * 9
         rows.append([name, *(_num(c) for c in cells), _num(budgets.get(name)), status[name]])
     header = ["job", *COLUMNS, "status"]
     widths = [max(len(r[i]) for r in [header, *rows]) for i in range(len(header))]
@@ -180,6 +207,7 @@ def report(workflow: str, runs: list, jobs: dict[str, Samples], budgets: dict[st
     for r in [header, *rows]:
         cells = [r[0].ljust(widths[0]), *(c.rjust(w) for c, w in zip(r[1:-1], widths[1:-1])), r[-1]]
         lines.append("  ".join(cells).rstrip())
+    lines += ["", f"GitHub-hosted jobs excluded from budgets: {hosted:,}"]
     counted = set(budgets) or set(jobs)
     by_event = walls(runs, counted)
     lines += ["", "Whole-run wall time, first-attempt runs with a " + ("budgeted" if budgets else "measured") + " job:"]
@@ -215,10 +243,14 @@ def run(workflow: str, count: int, event: str | None, update: bool, issue_title:
     path = config.worktree_path()
     source = tomltable.read(path)
     cfg = config.parse(source, config.PATH).ci_budget or config.CiBudget()
-    runs = fetch(workflow, count, event)
-    if not runs:
-        raise GateError(f"no completed runs of {workflow}" + (f" on {event}" if event else ""))
-    jobs = measure(runs, SETUP_PATTERNS + cfg.setup_patterns)
+    with ThreadPoolExecutor(THREADS) as pool:
+        runs, annotated = fetch(workflow, count, event, pool)
+        if not runs:
+            raise GateError(f"no completed runs of {workflow}" + (f" on {event}" if event else ""))
+        counted, hosted = select_jobs(runs)
+        wait_ids = sorted(annotated.intersection(job["id"] for job in counted))
+        slot_waits = dict(zip(wait_ids, pool.map(host_slot_wait, wait_ids)))
+    jobs = measure(counted, slot_waits, SETUP_PATTERNS + cfg.setup_patterns)
     budgets = cfg.jobs.get(workflow, {})
     if update:
         new = updated(jobs, budgets, cfg.min_runs)
@@ -234,7 +266,7 @@ def run(workflow: str, count: int, event: str | None, update: bool, issue_title:
         budgets = new
     command = f"repo-gates ci-audit --workflow {workflow} --runs {count}" + (f" --event {event}" if event else "")
     status, failures = judge(jobs, budgets, cfg.min_runs, command + " --update")
-    text = report(workflow, runs, jobs, budgets, status, failures, event)
+    text = report(workflow, runs, jobs, budgets, status, failures, event, hosted)
     print(text)
     if failures and issue_title:
         report_issue(issue_title, text)

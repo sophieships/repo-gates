@@ -12,6 +12,25 @@ Python 3.11 or newer, standard library only. Exit status for every command: 0 th
 passed, 1 the gate failed, 2 a usage or environment error (bad config, missing commit,
 gh not authenticated).
 
+## Quick start
+
+Nothing to install beyond `uv`: run a gate from a commit of this repository.
+
+```
+uvx --from "git+https://github.com/sophieships/repo-gates@<sha>" repo-gates size --base origin/main
+```
+
+On the branch that added this section it printed:
+
+```
+new 32 · moved 0 · deleted 2 · tests 1 · docs 57 · generated 0 (checkpoint 600, block 1,200)
+      30 new      0 moved  .github/workflows/ci.yml
+       2 new      0 moved  repo_gates/size.py
+```
+
+Exit status 0: the change is under the block. In CI, call the composite actions
+(`uses: sophieships/repo-gates@<sha>`); [docs/adopting.md](docs/adopting.md) covers both.
+
 ## `repo-gates size`: how much new code a change adds
 
 ```

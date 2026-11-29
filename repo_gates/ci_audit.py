@@ -155,14 +155,18 @@ def walls(runs: list[tuple[dict, list[dict]]], counted: set[str]) -> dict[str, l
     return by_event
 
 
+def _tightened_budget(measured: float, current: int | None, *, minimum: int) -> int:
+    proposed = max(minimum, math.ceil(measured * HEADROOM))
+    return proposed if current is None else min(current, proposed)
+
+
 def updated(jobs: dict[str, Samples], budgets: dict[str, int], min_runs: int) -> dict[str, int]:
     """Set budgets with headroom and a one-second minimum for jobs with enough runs.
     Keep any lower current budget and drop budgets for jobs that no longer run."""
     new = {name: n for name, n in budgets.items() if name in jobs}
     for name, s in jobs.items():
         if len(s.run) >= min_runs:
-            proposed = max(1, math.ceil(s.work() * HEADROOM))
-            new[name] = min(new.get(name, proposed), proposed)
+            new[name] = _tightened_budget(s.work(), budgets.get(name), minimum=1)
     return dict(sorted(new.items()))
 
 
@@ -260,9 +264,9 @@ def run(workflow: str, count: int, event: str | None, update: bool, issue_title:
         new = updated(jobs, budgets, cfg.min_runs)
         tables = {("ci_budget", "jobs", workflow): new}
         if slot_p95 is not None:
-            proposed = math.ceil(slot_p95 * HEADROOM)
-            if slot_budget is None or proposed < slot_budget:
-                slot_budget = proposed
+            new_slot_budget = _tightened_budget(slot_p95, slot_budget, minimum=0)
+            if new_slot_budget != slot_budget:
+                slot_budget = new_slot_budget
                 tables[("ci_budget", "slot_wait_p95")] = cfg.slot_wait_p95 | {workflow: slot_budget}
         tomltable.write(path, source, tables)
         lowered = sum(1 for j, n in new.items() if j in budgets and n < budgets[j])

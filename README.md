@@ -378,8 +378,9 @@ repo-gates ci-audit --workflow ci.yml [--runs 150] [--event pull_request] [--upd
 ```
 
 It reads the last `--runs` completed runs of the workflow in the repository gh resolves
-(`GH_REPO` or the checkout), only those of `--event` when given. It lists jobs and
-check runs once per workflow run and reads annotations once per counted job with
+(`GH_REPO` or the checkout), only those of `--event` when given. If there are zero
+completed runs for that selection, the audit exits 2. It lists jobs and check runs
+once per workflow run and reads annotations once per counted job with
 annotations. These requests read up to 100 items each. Jobs in the `GitHub Actions`
 runner group are excluded from budgets. The audit measures four times for each
 remaining job that concluded success or failure.
@@ -404,7 +405,8 @@ time (setup + run), the budget and a status. Times are in seconds, p50 is the me
 and p95 is the nearest rank. Below the table, the host slot wait line gives the number
 of jobs with a positive wait and the p50 and p95 across all counted jobs, including
 jobs with fewer than `min_runs` samples. Each job with no matching annotation
-contributes 0 s. When there are no counted jobs, both percentiles are shown as `-`.
+contributes 0 s. When there are completed runs but no counted jobs, the line reads
+`Host slot wait: 0 jobs waited, p50 -, p95 -`, followed by the budget if configured.
 The report also gives the number of GitHub-hosted jobs excluded from budgets and
 whole-run wall time per event at p50 and p95 for first-attempt runs that ran a
 budgeted job, or a measured job before the workflow has job budgets.

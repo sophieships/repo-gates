@@ -435,9 +435,9 @@ needs a `target`. A dated ignore list has a target of zero entries. Adding a due
 date or moving it earlier passes the guard. Moving it later or removing it needs
 `ratchet-loosen`.
 
-Add `pace_start = { date = 2026-11-29, value = 75 }` to the same table to track
-an even pace from the value measured on that date. Baseline updates leave this
-schedule alone. Adding `pace_start` passes the guard. Changing or removing it
+Add `pace_start = { date = 2026-11-29, value = 75 }` to the same table as `due` to
+track an even pace from a measurement taken before the due date. Baseline updates
+leave this schedule alone. Adding `pace_start` passes the guard. Changing or removing it
 needs `ratchet-loosen`. A dated entry without a pace start shows how much it needs
 to change per week while there is time left.
 

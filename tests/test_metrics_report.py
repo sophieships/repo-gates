@@ -215,3 +215,24 @@ file = "spare.txt"
 
         self.assertEqual(result.code, 2)
         self.assertIn('[metrics.metric."coverage"]: due requires a finite numeric target', result.err)
+
+    def test_a_pace_start_requires_a_due_date_on_the_same_table(self):
+        self.write(".repo-gates.toml", DUE_LIST + '\n[metrics.metric.coverage]\n'
+                                      'tool = "recorded"\ntarget = 1\n'
+                                      'pace_start = { date = 2026-01-01, value = 0.5 }\n')
+
+        result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 2)
+        self.assertIn('[metrics.metric."coverage"]: pace_start requires due on the same table', result.err)
+
+    def test_a_pace_start_date_must_be_earlier_than_the_due_date(self):
+        for start in ("2026-01-11", "2026-01-20"):
+            with self.subTest(start=start):
+                self.write(".repo-gates.toml", DUE_LIST + f'pace_start = {{ date = {start}, value = 3 }}\n')
+
+                result = self.cli("metrics", "measure")
+
+                self.assertEqual(result.code, 2)
+                self.assertIn('[metrics.ignore_list."old_imports"]: pace_start.date must be earlier than due',
+                              result.err)

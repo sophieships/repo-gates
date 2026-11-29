@@ -332,11 +332,12 @@ non-merge commits touching the group that touch more than one of its files.
 
 Set `due = 2026-12-31` as an unquoted TOML date on a metric with a `target` or on
 an ignore list. An ignore list's target is zero entries. To track pace, add
-`pace_start = { date = 2026-11-29, value = 75 }` with the value measured on the
-start date. Pace moves at an even rate from that value to the target on the due
-date and stays fixed when the baseline is rewritten. The guard requires
+`pace_start = { date = 2026-11-29, value = 75 }` to the same table as `due`, using
+a value measured on a date earlier than `due`. Pace moves at an even rate from that
+value to the target on the due date and stays fixed when the baseline is rewritten.
+The guard requires
 `ratchet-loosen` to postpone or remove a due date or to change or remove an existing
-pace start. Adding either key or moving a due date earlier passes.
+pace start. Adding either key or moving a due date earlier passes on a valid schedule.
 
 `metrics report` uses the same measurement tools as `metrics measure` for dated
 entries and uses the stored value for a recorded metric. It lists undated entries

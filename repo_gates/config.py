@@ -304,7 +304,7 @@ def _metrics(data: dict, where: str) -> Metrics | None:
         if "cwd" in options:
             _repo_path(options["cwd"], "cwd", at)
         metrics[name] = Metric(tool=tool, direction=direction, target=target, options=options, due=due,
-                               pace_start=_pace_start(spec, at))
+                               pace_start=_pace_start(spec, due, at))
     ignore_lists = {}
     for name, spec in _table(table, "ignore_list", where).items():
         at = f'{file} [metrics.ignore_list."{name}"]'
@@ -321,7 +321,7 @@ def _metrics(data: dict, where: str) -> Metrics | None:
         _repo_path(options["file"], "file", at)
         due = _calendar_date(spec["due"], "due", at) if "due" in spec else None
         ignore_lists[name] = IgnoreList(kind=kind, options=options, removals_tighten=removals_tighten,
-                                       due=due, pace_start=_pace_start(spec, at))
+                                       due=due, pace_start=_pace_start(spec, due, at))
     return Metrics(baseline=baseline, node_bin=node_bin, metrics=metrics, ignore_lists=ignore_lists)
 
 
@@ -331,12 +331,16 @@ def _calendar_date(value: object, key: str, where: str) -> date:
     return value
 
 
-def _pace_start(spec: dict, where: str) -> PaceStart | None:
+def _pace_start(spec: dict, due: date | None, where: str) -> PaceStart | None:
     if "pace_start" not in spec:
         return None
+    if due is None:
+        raise GateError(f"{where}: pace_start requires due on the same table")
     table = _table(spec, "pace_start", where)
     _known(table, {"date", "value"}, f"{where} pace_start")
     start = _calendar_date(table.get("date"), "pace_start.date", where)
+    if start >= due:
+        raise GateError(f"{where}: pace_start.date must be earlier than due ({start} >= {due})")
     value = table.get("value")
     if type(value) not in (int, float) or isinstance(value, float) and not math.isfinite(value):
         raise GateError(f"{where}: pace_start.value must be a finite number, got {value!r}")

@@ -12,7 +12,7 @@ from urllib.parse import unquote
 from repo_gates.gitio import GateError
 from tests.helpers import RepoCase, git
 
-RUN_URL = "https://github.com/sophieships/app/actions/runs/{}"
+RUN_URL = "https://github.com/example/app/actions/runs/{}"
 
 
 class Forge:
@@ -40,7 +40,7 @@ class Forge:
                   base="main", fork=False, author="contributor") -> None:
         self.pulls[number] = {"branch": branch, "labels": set(labels), "draft": draft, "base": base,
                               "author": author, "merged_head": None,
-                              "repo": "stranger/app" if fork else "sophieships/app"}
+                              "repo": "stranger/app" if fork else "example/app"}
         if check:
             self.check(number, check)
 
@@ -94,7 +94,7 @@ class Forge:
         return {"number": number, "draft": pull["draft"], "merged": pull["merged_head"] is not None,
                 "state": "closed" if pull["merged_head"] else "open",
                 "user": {"login": pull["author"]},
-                "base": {"ref": pull["base"], "repo": {"full_name": "sophieships/app"}},
+                "base": {"ref": pull["base"], "repo": {"full_name": "example/app"}},
                 "head": {"sha": self.head(number), "repo": {"full_name": pull["repo"]}}, "labels": [{"name": n} for n in sorted(pull["labels"])]}
 
     def _commit(self, ref: str) -> dict:

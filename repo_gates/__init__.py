@@ -1,1 +1,1 @@
-"""Size gates shared by sophieships repos."""
+"""Shared gates for GitHub repositories."""

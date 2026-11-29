@@ -1,5 +1,7 @@
 name: repo-gates ci-audit
-description: Fail, and file or update an issue, when a CI job's median work time is over its [ci_budget] budget.
+description: >-
+  Fail and file or update an issue when a CI job's median work time or a workflow's
+  p95 host slot wait exceeds its budget in [ci_budget].
 inputs:
   workflow:
     description: Workflow file name to audit, e.g. ci.yml.

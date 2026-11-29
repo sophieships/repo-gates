@@ -1,8 +1,8 @@
-"""`repo-gates ci-audit`: hold each CI job's median work time to a committed budget.
+"""`repo-gates ci-audit`: hold median job work time and workflow p95 slot wait to budgets.
 
-Reads the last N completed runs of one workflow with their jobs and steps. The budget
+Reads the last N completed runs of one workflow with their jobs and steps. The job budget
 applies to median setup + run time for jobs that concluded success or failure on the
-runner host. It excludes the runner queue and time spent waiting for host slots.
+runner host. Slot wait is budgeted across those jobs together.
 
 A job record repeated across attempts or pages is counted once, keyed on
 (name, started_at, runner_name).
@@ -30,7 +30,7 @@ SETUP_PATTERNS = (
     "Run uv sync", "Isolate", "Post ", "Complete job", "Stop containers", "Wait for Postgres",
     "Relax durability", "Export integration",
 )
-HEADROOM = 1.25  # --update sets a budget to ceil(median work x HEADROOM)
+HEADROOM = 1.25
 THREADS = 6
 HOST_SLOT_WAIT = re.compile(r"Waited ([0-9]+) s for host slot '.+'\.")
 COLUMNS = ("n", "wait p50", "wait p95", "slot wait p50", "setup p50", "setup p95", "run p50", "run p95",
@@ -155,14 +155,18 @@ def walls(runs: list[tuple[dict, list[dict]]], counted: set[str]) -> dict[str, l
     return by_event
 
 
+def _tightened_budget(measured: float, current: int | None, *, minimum: int) -> int:
+    proposed = max(minimum, math.ceil(measured * HEADROOM))
+    return proposed if current is None else min(current, proposed)
+
+
 def updated(jobs: dict[str, Samples], budgets: dict[str, int], min_runs: int) -> dict[str, int]:
-    """New budgets: ceil(median x HEADROOM) for a job with enough runs, never above its
-    current budget; a budget whose job no longer runs is dropped."""
+    """Set budgets with headroom and a one-second minimum for jobs with enough runs.
+    Keep any lower current budget and drop budgets for jobs that no longer run."""
     new = {name: n for name, n in budgets.items() if name in jobs}
     for name, s in jobs.items():
         if len(s.run) >= min_runs:
-            proposed = math.ceil(s.work() * HEADROOM)
-            new[name] = min(new.get(name, proposed), proposed)
+            new[name] = _tightened_budget(s.work(), budgets.get(name), minimum=1)
     return dict(sorted(new.items()))
 
 
@@ -193,7 +197,8 @@ def judge(jobs: dict[str, Samples], budgets: dict[str, int], min_runs: int,
 
 
 def report(workflow: str, runs: list, jobs: dict[str, Samples], budgets: dict[str, int],
-           status: dict[str, str], failures: list[str], event: str | None, hosted: int) -> str:
+           status: dict[str, str], failures: list[str], event: str | None, hosted: int,
+           slot_summary: str) -> str:
     rows = []
     for name in sorted(status):
         s = jobs.get(name)
@@ -207,7 +212,7 @@ def report(workflow: str, runs: list, jobs: dict[str, Samples], budgets: dict[st
     for r in [header, *rows]:
         cells = [r[0].ljust(widths[0]), *(c.rjust(w) for c, w in zip(r[1:-1], widths[1:-1])), r[-1]]
         lines.append("  ".join(cells).rstrip())
-    lines += ["", f"GitHub-hosted jobs excluded from budgets: {hosted:,}"]
+    lines += ["", slot_summary, f"GitHub-hosted jobs excluded from budgets: {hosted:,}"]
     counted = set(budgets) or set(jobs)
     by_event = walls(runs, counted)
     lines += ["", "Whole-run wall time, first-attempt runs with a " + ("budgeted" if budgets else "measured") + " job:"]
@@ -251,13 +256,22 @@ def run(workflow: str, count: int, event: str | None, update: bool, issue_title:
         wait_ids = sorted(annotated.intersection(job["id"] for job in counted))
         slot_waits = dict(zip(wait_ids, pool.map(host_slot_wait, wait_ids)))
     jobs = measure(counted, slot_waits, SETUP_PATTERNS + cfg.setup_patterns)
+    slot_samples = [wait for s in jobs.values() for wait in s.slot_wait]
+    slot_p95 = p95(slot_samples) if slot_samples else None
+    slot_budget = cfg.slot_wait_p95.get(workflow)
     budgets = cfg.jobs.get(workflow, {})
     if update:
         new = updated(jobs, budgets, cfg.min_runs)
-        tomltable.write(path, source, ("ci_budget", "jobs", workflow), new)
+        tables = {("ci_budget", "jobs", workflow): new}
+        if slot_p95 is not None:
+            new_slot_budget = _tightened_budget(slot_p95, slot_budget, minimum=0)
+            if new_slot_budget != slot_budget:
+                slot_budget = new_slot_budget
+                tables[("ci_budget", "slot_wait_p95")] = cfg.slot_wait_p95 | {workflow: slot_budget}
+        tomltable.write(path, source, tables)
         lowered = sum(1 for j, n in new.items() if j in budgets and n < budgets[j])
         removed = len(budgets.keys() - new.keys())
-        print(f"{config.PATH}: {len(new):,} budgets for {workflow}; {lowered:,} lowered, {removed:,} removed, "
+        print(f"{config.PATH}: {len(new):,} job budgets for {workflow}; {lowered:,} lowered, {removed:,} removed, "
               f"{len(new.keys() - budgets.keys()):,} added.")
         if removed:
             print(f"The guard counts each removed budget as loosening: the pull request needs the "
@@ -266,7 +280,17 @@ def run(workflow: str, count: int, event: str | None, update: bool, issue_title:
         budgets = new
     command = f"repo-gates ci-audit --workflow {workflow} --runs {count}" + (f" --event {event}" if event else "")
     status, failures = judge(jobs, budgets, cfg.min_runs, command + " --update")
-    text = report(workflow, runs, jobs, budgets, status, failures, event, hosted)
+    waited = sum(wait > 0 for wait in slot_samples)
+    slot_summary = f"Host slot wait: {waited:,} {'job' if waited == 1 else 'jobs'} waited"
+    if slot_p95 is None:
+        slot_summary += ", p50 -, p95 -"
+    else:
+        slot_summary += f", p50 {_num(statistics.median(slot_samples))} s, p95 {_num(slot_p95)} s"
+    if slot_budget is not None:
+        slot_summary += f" (budget {slot_budget:,} s)"
+        if slot_p95 is not None and slot_p95 > slot_budget:
+            failures.append(f"Host slot wait: p95 {_num(slot_p95)} s, budget {slot_budget:,} s")
+    text = report(workflow, runs, jobs, budgets, status, failures, event, hosted, slot_summary)
     print(text)
     if failures and issue_title:
         report_issue(issue_title, text)

@@ -41,7 +41,7 @@ def run(init: bool) -> int:
     source = tomltable.read(path)
     cfg = config.parse(source, config.PATH)
     old, ceilings = cfg.ceilings, tightened(cfg, init)
-    tomltable.write(path, source, TABLE, ceilings)
+    tomltable.write(path, source, {TABLE: ceilings})
     lowered = sum(1 for p, n in ceilings.items() if p in old and n < old[p])
     added = len(ceilings.keys() - old.keys())
     print(f"{config.PATH}: {len(ceilings):,} ceilings; {lowered:,} lowered, "

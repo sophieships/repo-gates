@@ -112,7 +112,7 @@ class ToolOutput(unittest.TestCase):
         # As knip 6.41 with a CODEOWNERS file: each row names its owners.
         report = json.loads(KNIP_OUT)
         for row in report["issues"]:
-            row["owners"] = [{"name": "@reviewer"}, {"name": "@sophie"}]
+            row["owners"] = [{"name": "@reviewer"}, {"name": "@maintainer"}]
 
         self.assertEqual(metrics.knip_findings(json.dumps(report)), 6)
 

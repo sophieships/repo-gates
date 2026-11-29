@@ -47,7 +47,7 @@ def parser() -> argparse.ArgumentParser:
     rec = msub.add_parser("record", help="store metrics measured outside CI, such as mutation scores")
     rec.add_argument("pairs", nargs="+", metavar="KEY=VALUE")
 
-    c = sub.add_parser("ci-audit", help="fail when a CI job's median work time is over its [ci_budget] budget")
+    c = sub.add_parser("ci-audit", help="check median job work time and workflow p95 slot wait against [ci_budget]")
     c.add_argument("--workflow", required=True, help="workflow file name, e.g. ci.yml")
     c.add_argument("--runs", type=int, default=150, help="how many of the latest completed runs to read")
     c.add_argument("--event", help="only runs triggered by this event, e.g. pull_request")

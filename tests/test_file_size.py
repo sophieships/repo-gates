@@ -1,4 +1,4 @@
-"""repo-gates file-size, ported from fermplot's check_file_size.py tests (main and PR #1332)."""
+"""Behavior tests for repo-gates file-size."""
 
 import os
 import unittest

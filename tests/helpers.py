@@ -48,7 +48,7 @@ class FakeGitHub:
         self.api_error = api_error
         self.calls: list[tuple[str, ...]] = []
 
-    REPO = "sophieships/app"
+    REPO = "example/app"
 
     def _issue(self, number):
         issue = self.issues[number]

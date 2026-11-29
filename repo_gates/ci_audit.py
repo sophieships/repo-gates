@@ -10,9 +10,7 @@ A job record repeated across attempts or pages is counted once, keyed on
 
 from __future__ import annotations
 
-import json
 import math
-import os
 import re
 import statistics
 from concurrent.futures import ThreadPoolExecutor
@@ -223,25 +221,6 @@ def report(workflow: str, runs: list, jobs: dict[str, Samples], budgets: dict[st
     return "\n".join(lines)
 
 
-def report_issue(title: str, text: str) -> None:
-    """Comment on the open issue titled title, or open one, with text in a code block."""
-    # Job and step names come from workflow files; a fence longer than any run of
-    # backticks in them keeps the whole report inside the block.
-    fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", text)), default=0))
-    body = f"{fence}\n{text}\n{fence}"
-    if all(os.environ.get(v) for v in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID")):
-        body += (f"\n\nRun: {os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
-                 f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")
-    found = json.loads(github.gh("issue", "list", "--state", "open", "--search", f'"{title}" in:title',
-                                 "--json", "number,title", "--limit", "100"))
-    numbers = sorted(i["number"] for i in found if i["title"] == title)
-    if numbers:
-        github.gh("issue", "comment", str(numbers[0]), "--body", body)
-        print(f"Commented on issue #{numbers[0]}.")
-    else:
-        print(f"Opened {github.gh('issue', 'create', '--title', title, '--body', body).strip()}")
-
-
 def run(workflow: str, count: int, event: str | None, update: bool, issue_title: str | None) -> int:
     if count < 1:
         raise GateError("--runs must be at least 1")
@@ -293,5 +272,5 @@ def run(workflow: str, count: int, event: str | None, update: bool, issue_title:
     text = report(workflow, runs, jobs, budgets, status, failures, event, hosted, slot_summary)
     print(text)
     if failures and issue_title:
-        report_issue(issue_title, text)
+        github.report_issue(issue_title, text)
     return 1 if failures else 0

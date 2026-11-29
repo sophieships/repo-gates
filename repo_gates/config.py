@@ -267,10 +267,10 @@ def _metrics(data: dict, where: str) -> Metrics | None:
             options.setdefault("count", "matches")
             if options["count"] not in PATTERN_COUNTS:
                 raise GateError(f"{at}: count must be matches or files, got {options['count']!r}")
-            try:
-                re.compile(options["pattern"])
-            except re.error as exc:
-                raise GateError(f"{at}: pattern is not a regular expression: {exc}") from exc
+            pattern = options["pattern"]
+            if "[[:" in pattern:
+                raise GateError(f"{at}: pattern uses a POSIX bracket class; use Python re syntax")
+            _regex(pattern, f"{at}: pattern")
         if "cwd" in options:
             _repo_path(options["cwd"], "cwd", at)
         metrics[name] = Metric(tool=tool, direction=direction, target=target, options=options)

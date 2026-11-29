@@ -242,7 +242,7 @@ is a config error.
 | `madge` | import cycles under a JavaScript or TypeScript `root`, by `count` (below) | `root`; `count` (`cycles`), `cwd`, `extensions` (`ts,tsx`), `ts_config` |
 | `knip` | unused files plus every issue entry in knip 5's or 6's JSON report, each enum or class member counted once; a row's `file` and `owners` are not issues | `cwd` |
 | `over_cap` | tracked files over the file-size cap that the cap does not skip | none |
-| `pattern` | matches of a multiline regex (Python syntax, as for a `pattern` ignore list) in the tracked text files under `paths`, or with `count = "files"` the files holding one | `pattern`, `paths`; `count` (`matches`), `cwd` |
+| `pattern` | matches of a multiline regex in the tracked text files under `paths`, or with `count = "files"` the files holding one | `pattern`, `paths`; `count` (`matches`), `cwd` |
 | `recorded` | a value stored with `record`, never measured | none |
 
 grimp and madge each give repo-gates the import graph (module to the modules it
@@ -268,6 +268,9 @@ pattern = 'var\(--(fog|fog-2|line-2)(?![\w-])'
 paths = ["web/ui-src", "src/app/static"]
 target = 0
 ```
+
+The metric uses Python's `re` syntax, as do `pattern` ignore lists, and rejects POSIX
+bracket classes such as `[[:digit:]]` when loading the config.
 
 `paths` are git pathspecs relative to `cwd`, and only tracked files count, so an
 untracked or ignored file never changes the number. A pathspec that matches no tracked

@@ -582,7 +582,9 @@ with open(os.path.join(opt("--output", "."), "jscpd-report.json"), "w") as f:
                                ('tool = "pattern"\npattern = "x"\npaths = ["src"]\ncount = "lines"\n',
                                 "count must be matches or files"),
                                ('tool = "pattern"\npattern = "(fog"\npaths = ["src"]\n',
-                                "pattern is not a regular expression")):
+                                "pattern is not a valid regular expression: missing ), unterminated subpattern"),
+                               ('tool = "pattern"\npattern = "[[:digit:]]"\npaths = ["src"]\n',
+                                "pattern uses a POSIX bracket class; use Python re syntax")):
             with self.subTest(table=table):
                 self.write(".repo-gates.toml", f'[metrics]\nbaseline = "b.json"\n[metrics.metric."x"]\n{table}')
 

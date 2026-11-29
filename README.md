@@ -429,11 +429,11 @@ workflow filename as the key and a nonnegative integer number of seconds as the 
 The audit fails when the measured p95 exceeds that budget. Without an entry for the
 workflow, the line is informational.
 
-`--update` rewrites the workflow's budgets in `.repo-gates.toml`: a job with at least
-`min_runs` runs and no budget gets ceil(median × 1.25) seconds; an existing budget moves
-down to ceil(median × 1.25) when that is lower and otherwise stays; the budget of a job
-that no longer runs is removed. When there are counted jobs, the slot wait budget is
-set or lowered to ceil(p95 × 1.25) seconds. Raising a budget takes a manual edit and
+`--update` rewrites the workflow's budgets in `.repo-gates.toml`. For a job with at
+least `min_runs` runs, it sets or lowers the budget to ceil(median × 1.25) seconds
+with a 1 s minimum. It removes budgets for jobs that no longer run. When there are
+counted jobs, it sets or lowers the slot wait budget to ceil(p95 × 1.25) seconds.
+Raising a budget takes a manual edit and
 the guard asks for `ratchet-loosen`. The updated budgets are written together, with
 the rest of the file kept as with `file-size --ceilings`. Use explicit table headers
 for budgets that `--update` rewrites. The audit then judges the measurements against

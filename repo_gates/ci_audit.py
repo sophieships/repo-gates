@@ -156,12 +156,12 @@ def walls(runs: list[tuple[dict, list[dict]]], counted: set[str]) -> dict[str, l
 
 
 def updated(jobs: dict[str, Samples], budgets: dict[str, int], min_runs: int) -> dict[str, int]:
-    """New budgets: ceil(median x HEADROOM) for a job with enough runs, never above its
-    current budget; a budget whose job no longer runs is dropped."""
+    """Set budgets with headroom and a one-second minimum for jobs with enough runs.
+    Keep any lower current budget and drop budgets for jobs that no longer run."""
     new = {name: n for name, n in budgets.items() if name in jobs}
     for name, s in jobs.items():
         if len(s.run) >= min_runs:
-            proposed = math.ceil(s.work() * HEADROOM)
+            proposed = max(1, math.ceil(s.work() * HEADROOM))
             new[name] = min(new.get(name, proposed), proposed)
     return dict(sorted(new.items()))
 

@@ -188,6 +188,24 @@ class CiAudit(RepoCase):
                                              '[ci_budget.slot_wait_p95]\n"ci.yml" = 0\n')
         self.assertIn("2 job budgets for ci.yml; 0 lowered, 0 removed, 2 added.", result.out)
 
+    def test_update_writes_valid_budgets_for_a_zero_duration_job(self):
+        run = RUNS[0]
+        run_id = str(run["id"])
+        template = FIXTURE["jobs"][run_id][0]
+        job = dict(template, name="worker", conclusion="failure", completed_at=template["started_at"], steps=[])
+        github = FakeActions(pages=[[run]], jobs={run_id: [job]})
+
+        updated = self.audit("[ci_budget]\nmin_runs = 1\n", "--update", github=github)
+
+        self.assertEqual(updated.code, 0)
+        self.assertIn('"worker" = 1\n', self.config_text())
+        self.assertIn('"ci.yml" = 0\n', self.config_text())
+
+        result = self.cli("ci-audit", "--workflow", "ci.yml", github=github)
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertIn("Host slot wait: 0 jobs waited, p50 0 s, p95 0 s (budget 0 s)", result.out.splitlines())
+
     def test_github_hosted_jobs_are_excluded_from_the_budget_and_annotation_reads(self):
         jobs = FIXTURE["jobs"].copy()
         jobs["44017263785"] = [dict(jobs["44017263785"][0], runner_group_name="GitHub Actions"),

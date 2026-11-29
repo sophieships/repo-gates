@@ -378,9 +378,9 @@ or the workflow's p95 host slot wait is over its budget in `[ci_budget]`.
    ```
 
    It writes `[ci_budget.jobs."ci.yml"]` with each job's median setup + run seconds
-   times 1.25, rounded up. It also writes a `"ci.yml"` entry under
-   `[ci_budget.slot_wait_p95]` with p95 host slot wait seconds times 1.25, rounded
-   up. Below the job table, the report gives the number of jobs that waited on the
+   times 1.25, rounded up, with a minimum of 1 s. It also writes a `"ci.yml"` entry
+   under `[ci_budget.slot_wait_p95]` with p95 host slot wait seconds times 1.25,
+   rounded up. Below the job table, the report gives the number of jobs that waited on the
    runner host and the p50 and p95 across all counted jobs, with 0 s for each job
    without a matching annotation. A missing workflow entry leaves the line
    informational. Add `min_runs` or `setup_patterns` under `[ci_budget]` to

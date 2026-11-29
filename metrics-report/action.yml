@@ -18,4 +18,4 @@ runs:
         PYTHONPATH: ${{ github.action_path }}/..
         ISSUE_TITLE: ${{ inputs.issue-title }}
       run: |
-        python3 -P -m repo_gates metrics report --report-issue "$ISSUE_TITLE"
+        python3 -P -m repo_gates metrics report --report-issue="$ISSUE_TITLE"

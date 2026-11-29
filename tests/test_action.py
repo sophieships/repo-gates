@@ -109,5 +109,24 @@ class MetricsAction(RepoCase):
         self.assertIn("repo.over_cap_files: 2 is worse than the baseline 1 (target 0)", failed.stdout)
 
 
+class IssueReportingActions(unittest.TestCase):
+    def test_an_option_shaped_issue_title_reaches_the_cli_parser(self):
+        parse_only = '''\
+python3() {
+    command python3 -P -c 'import sys
+from repo_gates.cli import parser
+args = parser().parse_args(sys.argv[1:])
+sys.exit(0 if args.report_issue and args.report_issue.startswith("--") else 1)' "${@:4}"
+}
+'''
+        env = {**os.environ, "PYTHONPATH": ROOT, "ISSUE_TITLE": "--release",
+               "WORKFLOW": "ci.yml", "RUNS": "1", "EVENT": "pull_request"}
+        for path in ("metrics-report/action.yml", "ci-audit/action.yml"):
+            with self.subTest(action=path):
+                proc = subprocess.run(["bash", "-c", parse_only + action_script(path)], env=env,
+                                      capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -35,4 +35,4 @@ runs:
         EVENT: ${{ inputs.event }}
         ISSUE_TITLE: ${{ inputs.issue-title }}
       run: |
-        python3 -P -m repo_gates ci-audit --workflow "$WORKFLOW" --runs "$RUNS" ${EVENT:+--event "$EVENT"} --report-issue "$ISSUE_TITLE"
+        python3 -P -m repo_gates ci-audit --workflow "$WORKFLOW" --runs "$RUNS" ${EVENT:+--event "$EVENT"} --report-issue="$ISSUE_TITLE"

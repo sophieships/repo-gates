@@ -251,7 +251,7 @@ class Approval(RepoCase):
         self.over_block(1201)
         github = FakeGitHub(prs={7: {"closing": [3]}},
                             issues={3: {"labels": ["size-ok"], "body": "Size estimate: 5,000",
-                                        "repo": "sophieships/other-repo"}})
+                                        "repo": "example/other-repo"}})
 
         result = self.size("--pr", "7", github=github)
 
@@ -262,7 +262,7 @@ class Approval(RepoCase):
         self.over_block(1201)
         github = FakeGitHub(prs={7: {"closing": [3]}},
                             issues={3: {"labels": ["size-ok"], "body": "Size estimate: 5,000",
-                                        "repo": "SophieShips/App"}})
+                                        "repo": "Example/App"}})
 
         result = self.size("--pr", "7", github=github)
 

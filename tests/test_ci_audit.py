@@ -1,4 +1,4 @@
-"""repo-gates ci-audit on four recorded vocal-analyzer pull-request runs.
+"""repo-gates ci-audit on four pull-request runs from a downstream repository.
 
 The fixture holds the `changes` and `Rust core` jobs of runs 44017263785, 44016981744,
 44012346174 and 44011951619. Worked out from its timestamps:
@@ -22,7 +22,7 @@ from tests.helpers import FakeGitHub, RepoCase, git
 with open(os.path.join(os.path.dirname(__file__), "fixtures", "ci_audit_runs.json")) as f:
     FIXTURE = json.load(f)
 RUNS = FIXTURE["runs"]
-RUN_ENV = {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "sophieships/app", "GITHUB_RUN_ID": "99"}
+RUN_ENV = {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": FakeGitHub.REPO, "GITHUB_RUN_ID": "99"}
 
 HEADER = ("job        n  wait p50  wait p95  slot wait p50  setup p50  setup p95  run p50  run p95  work p50  "
           "budget  status")
@@ -70,7 +70,7 @@ class FakeActions(FakeGitHub):
         if args[:2] == ("issue", "list"):
             return json.dumps(self.open_issues)
         if args[:2] == ("issue", "create"):
-            return "https://github.com/sophieships/app/issues/31\n"
+            return f"https://github.com/{self.REPO}/issues/31\n"
         return ""
 
     def api_ids(self, resource):
@@ -310,8 +310,8 @@ class CiAudit(RepoCase):
         body = create[5]
         self.assertTrue(body.startswith("```\nci-audit ci.yml: 4 completed runs (every event), seconds\n"))
         self.assertIn(changes_row("-", "no budget"), body.splitlines())
-        self.assertTrue(body.endswith("\n```\n\nRun: https://github.com/sophieships/app/actions/runs/99"))
-        self.assertTrue(result.out.endswith("Opened https://github.com/sophieships/app/issues/31\n"))
+        self.assertTrue(body.endswith("\n```\n\nRun: https://github.com/example/app/actions/runs/99"))
+        self.assertTrue(result.out.endswith("Opened https://github.com/example/app/issues/31\n"))
 
     def test_a_failed_audit_comments_on_the_open_issue_with_the_title(self):
         github = FakeActions(open_issues=[{"number": 7, "title": "CI over budget (October)"},
@@ -323,7 +323,7 @@ class CiAudit(RepoCase):
         self.assertEqual(result.code, 1)
         (listing, comment) = github.issue_calls()
         self.assertEqual(comment[:4], ("issue", "comment", "12", "--body"))
-        self.assertIn("Run: https://github.com/sophieships/app/actions/runs/99", comment[4])
+        self.assertIn("Run: https://github.com/example/app/actions/runs/99", comment[4])
         self.assertTrue(result.out.endswith("Commented on issue #12.\n"))
 
     def test_backticks_in_a_job_name_stay_inside_the_issues_code_block(self):

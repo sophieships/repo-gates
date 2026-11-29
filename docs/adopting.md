@@ -520,8 +520,8 @@ without `ratchet-loosen`.
    installs none. Python tools (grimp, vulture) go in a uv dependency group of the
    project whose directory is the metric's `cwd`; Node tools (jscpd, madge, knip) in
    the dev dependencies of the package whose `node_modules/.bin` is `node_bin`.
-2. Declare the metrics in `.repo-gates.toml`; the README lists each tool's keys. For
-   vocal-analyzer:
+2. Declare the metrics in `.repo-gates.toml`. The README lists each tool's keys.
+   This example uses a downstream repository with Python and web code.
 
    ```toml
    [metrics]
@@ -529,19 +529,19 @@ without `ratchet-loosen`.
 
    [metrics.metric."python.import_cycles"]
    tool = "grimp"
-   package = "vocal_analyzer"
+   package = "sample_app"
    count = "cycles"
    target = 0
 
    [metrics.metric."python.modules_in_cycles"]
    tool = "grimp"
-   package = "vocal_analyzer"
+   package = "sample_app"
    count = "modules"
    target = 0
 
    [metrics.metric."python.cycle_imports"]
    tool = "grimp"
-   package = "vocal_analyzer"
+   package = "sample_app"
    count = "edges"
    target = 0
 
@@ -569,7 +569,7 @@ without `ratchet-loosen`.
    [metrics.metric."python.clone_tokens"]
    tool = "jscpd"
    format = "python"
-   paths = ["src/vocal_analyzer", "tests"]
+   paths = ["src/sample_app", "tests"]
    ignore = "**/__pycache__/**"
    percent = "python.clone_percent"
 
@@ -582,7 +582,7 @@ without `ratchet-loosen`.
 
    [metrics.metric."python.vulture_findings"]
    tool = "vulture"
-   paths = ["src/vocal_analyzer"]
+   paths = ["src/sample_app"]
    whitelist = "vulture_whitelist.py"
    target = 0
 

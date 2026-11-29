@@ -615,6 +615,35 @@ class MetricsGuard(RepoCase):
         self.assertEqual(result.code, 0)
         self.assertEqual(result.out, "The gates did not loosen.\n")
 
+    def test_changing_or_removing_a_pace_start_needs_the_label(self):
+        dated = METRICS.replace("target = 0\n", "target = 0\ndue = 2026-06-01\n")
+        dated = dated.replace('file = "knip.json"\n', 'file = "knip.json"\ndue = 2026-07-01\n')
+        old = dated.replace("due = 2026-06-01\n", "due = 2026-06-01\npace_start = { date = 2026-05-01, value = 186 }\n")
+        old = old.replace("due = 2026-07-01\n", "due = 2026-07-01\npace_start = { date = 2026-05-01, value = 2 }\n")
+        self.adopted_metrics(config=old)
+        new = dated.replace("due = 2026-06-01\n", "due = 2026-06-01\npace_start = { date = 2026-05-01, value = 180 }\n")
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{new}')
+        self.commit()
+
+        refused = self.guard()
+
+        self.assertEqual(refused.code, 1)
+        self.assertIn("metric repo.over_cap_files: pace_start changed", refused.out)
+        self.assertIn("ignore list knip_ignores: pace_start removed", refused.out)
+        self.assertEqual(self.guard(["ratchet-loosen"]).code, 0)
+
+    def test_adding_a_pace_start_passes(self):
+        dated = METRICS.replace("target = 0\n", "target = 0\ndue = 2026-06-01\n")
+        self.adopted_metrics(config=dated)
+        self.write(".repo-gates.toml", f'version = "{PIN_A}"\n{dated}'.replace(
+            "due = 2026-06-01\n", "due = 2026-06-01\npace_start = { date = 2026-05-01, value = 186 }\n"))
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.out, "The gates did not loosen.\n")
+
     def test_a_loosened_baseline_needs_ratchet_loosen(self):
         self.adopted_metrics(split_groups={"store": ["a.py", "b.py"]})
         self.write("scripts/metrics-baseline.json", baseline(over_cap=187, mutation=0.70, knip=3))

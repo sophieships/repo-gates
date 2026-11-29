@@ -331,26 +331,26 @@ non-merge commits touching the group that touch more than one of its files.
 ### Due dates
 
 Set `due = 2026-12-31` as an unquoted TOML date on a metric with a `target` or on
-an ignore list. An ignore list's target is zero entries. The guard requires
-`ratchet-loosen` to move a due date later or remove it. Adding or moving a date
-earlier passes.
+an ignore list. An ignore list's target is zero entries. To track pace, add
+`pace_start = { date = 2026-11-29, value = 75 }` with the value measured on the
+start date. Pace moves at an even rate from that value to the target on the due
+date and stays fixed when the baseline is rewritten. The guard requires
+`ratchet-loosen` to postpone or remove a due date or to change or remove an existing
+pace start. Adding either key or moving a due date earlier passes.
 
-`metrics report` measures the working tree like `metrics measure` and uses the
-stored value for recorded metrics. It prints each dated entry's current value,
-baseline, target, due date, days left, and the value needed today to stay on pace.
-Metrics and ignore lists without dates are listed by name below the table.
+`metrics report` uses the same measurement tools as `metrics measure` for dated
+entries and uses the stored value for a recorded metric. It lists undated entries
+by name. Each dated row shows current and baseline values, the target, the due
+date, and days left in UTC. An entry is `done` when it reaches its target in the
+configured direction and `overdue` when it misses the deadline.
 
-Pace moves at an even rate from the baseline value on its start date to the target
-on the due date. The report prints the start date it used. It takes the baseline's
-optional `"date"` (`"YYYY-MM-DD"`), then its recorded `"commit"` date, then the last
-commit that changed the baseline file. With neither a date nor commit history it
-starts today, the first day from which this baseline can be used to measure pace.
-Git commit dates and today use UTC. A dated entry needs a numeric baseline value.
+With a pace start, the pace column gives the value needed today and the status can
+also be `on pace` or `behind`. The pace column shows the exact target from the due
+date onward. Without a pace start, unfinished entries are `open` through the due
+date. While days remain, the `per week` column shows the average change needed
+each week to reach the target from the current value.
 
-A metric at or past its target in the configured direction is `done`. Otherwise
-it is `overdue` after its due date, `behind` when it falls short of the pace value,
-or `on pace`. The target is the pace value on the due date. The command exits 1
-if any entry is behind or overdue, and 0 if all dated entries are done or on pace.
+The command exits 1 if any entry is behind or overdue and exits 0 otherwise.
 With `--report-issue TITLE`, a failing report opens an issue with that exact title
 or comments on the open one. See the [weekly workflow](docs/adopting.md#a-weekly-metrics-due-date-report).
 
@@ -743,8 +743,8 @@ ratchet without credentials for a private repo-gates. A job that installs repo-g
 
 `metrics-report/action.yml` runs `repo-gates metrics report --report-issue` in the
 caller's checkout. It takes `token` (the workflow token by default) and `issue-title`
-(`Metrics behind schedule`). The job checks out full history, installs the tools
-its metrics use, and grants `contents: read` and `issues: write`.
+(`Metrics behind schedule`). The job checks out the repository, installs the tools
+its dated metrics use, and grants `contents: read` and `issues: write`.
 
 `train/action.yml` (`uses: sophieships/repo-gates/train@<sha>`) runs `repo-gates train`
 the same way. Inputs: `workflow`, `check` (`CI success`), `label` (`queue`), `max-batch`

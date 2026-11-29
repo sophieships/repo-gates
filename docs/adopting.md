@@ -435,9 +435,15 @@ needs a `target`. A dated ignore list has a target of zero entries. Adding a due
 date or moving it earlier passes the guard. Moving it later or removing it needs
 `ratchet-loosen`.
 
+Add `pace_start = { date = 2026-11-29, value = 75 }` to the same table to track
+an even pace from the value measured on that date. Baseline updates leave this
+schedule alone. Adding `pace_start` passes the guard. Changing or removing it
+needs `ratchet-loosen`. A dated entry without a pace start shows how much it needs
+to change per week while there is time left.
+
 Add `.github/workflows/metrics-report.yml` with the same repo-gates pin as `version`
-and the same analysis tool setup as the metrics check. Full history lets the report
-read the baseline's recorded commit or the last commit that changed the baseline.
+and install the analysis tools for the dated metrics. The default checkout depth
+is enough for the report.
 
 ```yaml
 name: Metrics due date report
@@ -454,9 +460,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-      # Install the analysis tools used by metrics check here.
+      # Install the tools for dated metrics here.
       - uses: sophieships/repo-gates/metrics-report@<sha>
 ```
 

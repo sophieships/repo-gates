@@ -513,6 +513,7 @@ it only the patterns run. See [docs/adopting.md](docs/adopting.md#10-the-public-
 
 ```
 repo-gates train --workflow ci.yml [--check "CI success"] [--label queue] [--max-batch 5] [--wait 0] [--dry-run]
+                 [--hosted-authors "LOGIN ..."] [--hosted-input INPUT]
 ```
 
 A pull request's own check can then stay small (static checks and the tests its diff
@@ -565,6 +566,48 @@ The workflow needs a `workflow_dispatch` trigger that runs the whole suite. Unti
 ruleset requires the train, a direct merge still works; it moves the default branch,
 so a train in flight is rebuilt on the new commit when its run ends. See
 [docs/adopting.md](docs/adopting.md#a-merge-train).
+
+### Route batches to GitHub-hosted runners
+
+A train run starts from `workflow_dispatch`, so it has no `pull_request` event data.
+Set these optional keys in the merge train action's `with` block.
+
+```yaml
+with:
+  workflow: ci.yml
+  hosted-authors: 'dependabot[bot]'
+  hosted-input: use_hosted
+```
+
+`hosted-authors` (`--hosted-authors`) is a space-separated list of exact GitHub pull
+request author logins. `hosted-input` (`--hosted-input`) names a boolean input declared
+by the CI workflow. Each batch dispatch, including a redispatch or retry, sends `true`
+when any member has a listed author and `false` otherwise. If either setting is empty,
+the train omits the input. The recovery dispatch on the default branch uses the
+workflow's input default.
+
+Declare the input on the default branch before enabling the settings. Use it in
+`runs-on` for each job that runs batch code. This example also routes Dependabot and
+fork PRs on the `pull_request` event.
+
+```yaml
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      use_hosted:
+        description: Run this batch on GitHub-hosted runners
+        type: boolean
+        default: false
+jobs:
+  test:
+    runs-on: >-
+      ${{ ((github.event_name == 'workflow_dispatch' && inputs.use_hosted) ||
+           (github.event_name == 'pull_request' &&
+            (github.event.pull_request.user.login == 'dependabot[bot]' ||
+             github.event.pull_request.head.repo.full_name != github.repository)))
+          && 'ubuntu-latest' || 'self-hosted' }}
+```
 
 ## Config: `.repo-gates.toml`
 
@@ -641,7 +684,8 @@ fails, after filing or commenting on the issue, and on exit 2 without filing.
 
 `train/action.yml` (`uses: sophieships/repo-gates/train@<sha>`) runs `repo-gates train`
 the same way. Inputs: `workflow`, `check` (`CI success`), `label` (`queue`), `max-batch`
-(5), `wait` (0) and `token`. It reads GitHub only, so its job needs no checkout.
+(5), `wait` (0), `hosted-authors` and `hosted-input` (both empty by default), and `token`.
+It reads GitHub only, so its job needs no checkout.
 
 ## Development
 

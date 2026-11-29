@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -61,6 +62,8 @@ class Settings:
     label: str
     max_batch: int
     wait: int = 0  # seconds to wait for a train's run that is still in progress
+    hosted_authors: tuple[str, ...] = ()
+    hosted_input: str = ""
 
 
 @dataclass(frozen=True)
@@ -153,10 +156,17 @@ def _no_runner(settings: Settings, run: dict) -> bool:
     return bool(failed) and not any(job["runner_name"] for job in failed)
 
 
-def _dispatch(settings: Settings, branch: str, tip: str | None = None) -> None:
+def _dispatch(settings: Settings, branch: str, tip: str | None = None,
+              pulls: Iterable[dict] | None = None) -> None:
     """Start the workflow on branch. With tip, wait until the run is listed, so the next
     call finds it and does not start a second one."""
-    api(f"actions/workflows/{quote(settings.workflow, safe='')}/dispatches", "POST", {"ref": branch})
+    fields = {"ref": branch}
+    if tip and settings.hosted_authors and settings.hosted_input:
+        if pulls is None:
+            pulls = (api(f"pulls/{member.number}") for member in _members(branch, tip))
+        hosted = any(pull["user"]["login"] in settings.hosted_authors for pull in pulls)
+        fields[f"inputs[{settings.hosted_input}]"] = "true" if hosted else "false"
+    api(f"actions/workflows/{quote(settings.workflow, safe='')}/dispatches", "POST", fields)
     for _ in range(RUN_POLLS if tip else 0):
         if _run_of(settings, branch, tip):
             return
@@ -218,7 +228,7 @@ def _assemble(settings: Settings, default: str) -> bool:
                                            "commit_message": MERGE_MESSAGE.format(number=number)})
         except ApiError as exc:
             if exc.status == 409 and aboard:
-                ahead = ", ".join(f"#{n}" for n in aboard)
+                ahead = ", ".join(f"#{p['number']}" for p in aboard)
                 print(f"#{number} conflicts with {ahead} ahead of it; it waits for the next train.")
             elif exc.status == 409:
                 _eject(pull, settings, f"it conflicts with `{default}`.")
@@ -229,12 +239,13 @@ def _assemble(settings: Settings, default: str) -> bool:
             _eject(pull, settings, f"`{default}` already contains its head.")
             continue
         tip = merge["sha"]
-        aboard.append(number)
+        aboard.append(pull)
     if not aboard:
         api(f"git/refs/heads/{branch}", "DELETE")
         return True
-    _dispatch(settings, branch, tip)
-    print(f"Train {branch}: {', '.join(f'#{n}' for n in aboard)}; dispatched {settings.workflow} on it.")
+    _dispatch(settings, branch, tip, pulls=aboard)
+    numbers = ", ".join(f"#{p['number']}" for p in aboard)
+    print(f"Train {branch}: {numbers}; dispatched {settings.workflow} on it.")
     return False
 
 

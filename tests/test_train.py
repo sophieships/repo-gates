@@ -21,6 +21,7 @@ class Forge:
         self.pulls: dict[int, dict] = {}
         self.checks: dict[str, list[dict]] = {}
         self.runs: list[dict] = []
+        self.dispatches: list[dict] = []
         self.comments: dict[int, list[str]] = {}
         self.statuses: dict[str, dict] = {}
         self.refused: dict[int, int] = {}  # pull request -> HTTP status of its merge call
@@ -36,9 +37,10 @@ class Forge:
         return git(self.repo, *args).strip()
 
     def open_pull(self, number: int, branch: str, *, labels=("queue",), check="success", draft=False,
-                  base="main", fork=False) -> None:
+                  base="main", fork=False, author="contributor") -> None:
         self.pulls[number] = {"branch": branch, "labels": set(labels), "draft": draft, "base": base,
-                              "merged_head": None, "repo": "stranger/app" if fork else "sophieships/app"}
+                              "author": author, "merged_head": None,
+                              "repo": "stranger/app" if fork else "sophieships/app"}
         if check:
             self.check(number, check)
 
@@ -91,6 +93,7 @@ class Forge:
         pull = self.pulls[number]
         return {"number": number, "draft": pull["draft"], "merged": pull["merged_head"] is not None,
                 "state": "closed" if pull["merged_head"] else "open",
+                "user": {"login": pull["author"]},
                 "base": {"ref": pull["base"], "repo": {"full_name": "sophieships/app"}},
                 "head": {"sha": self.head(number), "repo": {"full_name": pull["repo"]}}, "labels": [{"name": n} for n in sorted(pull["labels"])]}
 
@@ -172,6 +175,7 @@ class Forge:
                 run["unlisted"] = max(0, run["unlisted"] - 1)
             return {"workflow_runs": listed}
         if path == "actions/workflows/ci.yml/dispatches":
+            self.dispatches.append(fields)
             number = len(self.runs) + 1
             self.runs.append({"id": number, "head_branch": fields["ref"], "head_sha": self.git("rev-parse", fields["ref"]),
                               "status": "queued", "conclusion": None, "html_url": RUN_URL.format(number),
@@ -247,6 +251,41 @@ class Train(RepoCase):
         self.assertIn("#12 waits: `CI success` has not passed on its head", result.out)
         self.assertIn("#13 waits: its branch is in another repository", result.out)
         self.assertNotIn("#10", result.out)
+
+    def test_a_batch_with_a_listed_author_requests_hosted_runners(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"}, author="dependabot[bot]")
+
+        self.advance("--hosted-authors", "another-bot[bot] dependabot[bot]", "--hosted-input", "use_hosted")
+
+        self.assertEqual(self.forge.dispatches, [{"ref": self.trains()[0], "inputs[use_hosted]": "true"}])
+
+    def test_a_listed_author_whose_pull_request_conflicts_does_not_affect_the_batch(self):
+        self.pull(3, {"shared.txt": "three\n"})
+        self.pull(5, {"shared.txt": "five\n"}, author="dependabot[bot]")
+
+        self.advance("--hosted-authors", "dependabot[bot]", "--hosted-input", "use_hosted")
+
+        self.assertEqual(self.forge.dispatches, [{"ref": self.trains()[0], "inputs[use_hosted]": "false"}])
+
+    def test_redispatch_routes_on_the_assembled_members_even_if_the_queue_changed(self):
+        self.pull(3, {"three.txt": "3\n"}, author="dependabot[bot]")
+        self.advance()
+        train = self.trains()[0]
+        self.forge.runs.clear()
+        self.forge.pulls[3]["labels"].clear()
+
+        self.advance("--hosted-authors", "dependabot[bot]", "--hosted-input", "use_hosted")
+
+        self.assertEqual(self.forge.dispatches, [{"ref": train}, {"ref": train, "inputs[use_hosted]": "true"}])
+
+    def test_a_dispatch_omits_inputs_unless_both_routing_options_are_set(self):
+        self.pull(3, {"three.txt": "3\n"}, author="dependabot[bot]")
+        for options in ((), ("--hosted-authors", "dependabot[bot]"), ("--hosted-input", "use_hosted")):
+            with self.subTest(options=options):
+                self.forge.runs.clear()
+                self.advance(*options)
+                self.assertEqual(self.forge.dispatches[-1], {"ref": self.trains()[0]})
 
     def test_a_call_during_the_run_changes_nothing(self):
         self.pull(3, {"three.txt": "3\n"})
@@ -394,15 +433,20 @@ class Train(RepoCase):
         self.assertEqual(self.files(self.trains()[0]), ["README", "three.txt"])
 
     def test_a_run_whose_failed_job_got_no_runner_keeps_the_member_and_starts_another(self):
-        self.pull(3, {"three.txt": "3\n"})
-        self.advance()
+        self.pull(3, {"three.txt": "3\n"}, author="dependabot[bot]")
+        routing = ("--hosted-authors", "dependabot[bot]", "--hosted-input", "use_hosted")
+        self.advance(*routing)
         self.forge.finish("failure", backend_runner=None)
 
-        result = self.advance()
+        result = self.advance(*routing)
 
         self.assertEqual(self.forge.pulls[3]["labels"], {"queue"})
         self.assertNotIn(3, self.forge.comments)
         self.assertEqual([run["status"] for run in self.forge.runs], ["completed", "queued"])
+        self.assertEqual(self.forge.dispatches, [
+            {"ref": self.trains()[0], "inputs[use_hosted]": "true"},
+            {"ref": self.trains()[0], "inputs[use_hosted]": "true"},
+        ])
         self.assertIn(f"No runner picked up the failed jobs of {RUN_URL.format(1)}; #3 stays queued.", result.out)
 
     def test_a_run_that_failed_only_after_its_check_passed_lands(self):

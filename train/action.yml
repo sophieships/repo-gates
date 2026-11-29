@@ -16,6 +16,12 @@ inputs:
   wait:
     description: Seconds to wait for a train's run that is still in progress. Set it for the call the run starts as its last job.
     default: "0"
+  hosted-authors:
+    description: Space-separated pull request author logins that need GitHub-hosted runners.
+    default: ""
+  hosted-input:
+    description: Boolean workflow_dispatch input set for each batch when hosted-authors is configured.
+    default: ""
   token:
     description: Token gh uses. The job needs actions, contents, pull-requests and statuses write, and checks read.
     default: ${{ github.token }}
@@ -35,5 +41,8 @@ runs:
         LABEL: ${{ inputs.label }}
         MAX_BATCH: ${{ inputs.max-batch }}
         WAIT: ${{ inputs.wait }}
+        HOSTED_AUTHORS: ${{ inputs.hosted-authors }}
+        HOSTED_INPUT: ${{ inputs.hosted-input }}
       run: |
-        python3 -P -m repo_gates train --workflow "$WORKFLOW" --check "$CHECK" --label "$LABEL" --max-batch "$MAX_BATCH" --wait "$WAIT"
+        python3 -P -m repo_gates train --workflow "$WORKFLOW" --check "$CHECK" --label "$LABEL" \
+          --max-batch "$MAX_BATCH" --wait "$WAIT" --hosted-authors "$HOSTED_AUTHORS" --hosted-input "$HOSTED_INPUT"

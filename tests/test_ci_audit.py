@@ -251,6 +251,20 @@ class CiAudit(RepoCase):
         self.assertEqual(result.code, 0)
         self.assertIn("Host slot wait: 0 jobs waited, p50 -, p95 - (budget 24 s)", result.out.splitlines())
 
+    def test_slot_wait_p95_includes_jobs_without_waits(self):
+        run = RUNS[2]
+        run_id = str(run["id"])
+        template = FIXTURE["jobs"][run_id][1]
+        jobs = [dict(template, id=job_id, name=f"worker-{job_id}", steps=[]) for job_id in range(301, 321)]
+        github = FakeActions(pages=[[run]], jobs={run_id: jobs}, check_counts={run["check_suite_id"]: {320: 1}},
+                             annotations={320: [{"title": "Host slot wait",
+                                                 "message": "Waited 30 s for host slot 'build'."}]})
+
+        result = self.audit('[ci_budget.slot_wait_p95]\n"ci.yml" = 0\n', github=github)
+
+        self.assertEqual(result.code, 0)
+        self.assertIn("Host slot wait: 1 job waited, p50 0 s, p95 0 s (budget 0 s)", result.out.splitlines())
+
     def test_update_keeps_job_budgets_when_the_slot_wait_table_cannot_be_rewritten(self):
         self.write(".repo-gates.toml", '[ci_budget]\nmin_runs = 1\nslot_wait_p95 = { "ci.yml" = 24 }\n'
                                        '[ci_budget.jobs."ci.yml"]\nchanges = 20\n')

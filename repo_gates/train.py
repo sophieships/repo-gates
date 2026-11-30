@@ -112,6 +112,7 @@ def _land(settings: common.Settings, default: str, members: list[common.Member],
     for member, pull in waiting:
         if (pull["state"] != "open" or pull["head"]["sha"] != member.head
                 or common.labels(pull).isdisjoint(settings.queue_labels)):
+            common.unlabel(pull, common.CLEARED)
             return stop(f"#{member.number} changed while the train ran.")
     while waiting:
         member, pull = waiting[0]

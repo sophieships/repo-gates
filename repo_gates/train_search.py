@@ -94,7 +94,7 @@ def _probe_verdict(settings: common.Settings, probe: Probe, run: dict) -> tuple[
     failed = [job for job in jobs if job["status"] == "completed"]
     for job in failed:
         if job["conclusion"] == "failure":
-            tests = job_test_ids(job) or ()
+            tests = job_test_ids(job, raise_outage=True) or ()
             if any(test_file(test_id) in probe.files for test_id in tests):
                 return "fail", f"the probe failed in a named file ({url})"
     if (run["conclusion"] == "cancelled" or any(job["conclusion"] == "cancelled" for job in failed)
@@ -187,7 +187,13 @@ def red(settings: common.Settings, branch: str, members: list[common.Member], ru
     start = f"<!-- repo-gates: train run {run['id']} -->"
     verdict_marker = f"<!-- repo-gates: probe for train run {run['id']} -->"
     since = run["created_at"]
-    aboard = [(member, pull) for member, pull in zip(members, pulls) if _aboard(settings, member, pull)]
+    aboard = []
+    for member, pull in zip(members, pulls):
+        if _aboard(settings, member, pull):
+            aboard.append((member, pull))
+        else:
+            # A pass cleared the probed head only; a pushed or dequeued member rides as usual.
+            common.unlabel(pull, common.CLEARED)
     files = next((probe.files for probe in probes.values() if probe.files), None)
     if files is None:
         failures = read_failures(run["id"], jobs, settings.check)

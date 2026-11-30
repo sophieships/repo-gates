@@ -70,10 +70,17 @@ def failure_issues(repo: str, test_ids: Iterable[str]) -> dict[int, list[str]]:
     return matches
 
 
-def job_test_ids(job: dict) -> tuple[str, ...] | None:
+def outage(exc: ApiError) -> bool:
+    """Whether GitHub failed on its side, so the same read may succeed on the next call."""
+    return exc.status is not None and exc.status >= 500
+
+
+def job_test_ids(job: dict, *, raise_outage: bool = False) -> tuple[str, ...] | None:
     try:
         log = api(f"actions/jobs/{job['id']}/logs", raw=True)
     except ApiError as exc:
+        if raise_outage and outage(exc):
+            raise
         print(f"Could not read logs for job {job['id']}: {str(exc).splitlines()[0]}")
         return None
     return tuple(failed_test_ids(log))
@@ -98,11 +105,14 @@ def read_failures(run_id: int, listing: dict, check: str | None = None) -> Failu
             if index == MAX_FAILED_JOBS:
                 complete = False
                 break
-            tests = job_test_ids(job)
+            tests = job_test_ids(job, raise_outage=check is not None)
             if tests is None or (not tests and job["name"] != check):
                 complete = False
             ids.update(dict.fromkeys(tests or ()))
     except ApiError as exc:
+        # A search must not give up on a batch because GitHub failed once; the next call reads again.
+        if check is not None and outage(exc):
+            raise
         print(f"Could not list jobs for run {run_id}: {str(exc).splitlines()[0]}")
         complete = False
     files = tuple(sorted({test_file(test_id) for test_id in ids})) if check is not None else ()

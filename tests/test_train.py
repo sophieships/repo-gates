@@ -755,6 +755,69 @@ class Train(RepoCase):
         self.assertEqual(self.forge.dispatches[-1], {"ref": f"train/{new_base}"})
         self.assertEqual(self.forge.git("show", f"train/{new_base}:five.txt"), "new head")
 
+    def test_a_cleared_member_pushed_during_the_search_loses_its_clearance(self):
+        base = self.red_batch()
+        self.advance(*self.SEARCH)
+        self.finish_probe(3, "success")
+        self.advance(*self.SEARCH)
+        self.assertEqual(self.forge.pulls[3]["labels"], {"queue", "queue-cleared"})
+        self.branch("pr-3", {"three.txt": "new head\n"}, start="pr-3")
+        self.forge.check(3, "success")
+        self.finish_probe(5, "failure", self.fixture("train_probe_pytest_failure.txt"))
+        self.finish_probe(7, "success")
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.forge.pulls[3]["labels"], {"queue"})
+        self.assertEqual(self.forge.pulls[7]["labels"], {"queue", "queue-cleared"})
+        self.assertEqual(self.trains(), [f"train/{base}"])
+        self.assertEqual(self.files(f"train/{base}"), ["README", "seven.txt"])
+
+    def test_a_cleared_member_pushed_during_its_full_run_loses_its_clearance(self):
+        base = self.red_batch()
+        self.advance(*self.SEARCH)
+        self.finish_probe(3, "success")
+        self.finish_probe(5, "failure", self.fixture("train_probe_pytest_failure.txt"))
+        self.finish_probe(7, "success")
+        self.advance(*self.SEARCH)
+        self.assertEqual(self.files(f"train/{base}"), ["README", "seven.txt", "three.txt"])
+        self.branch("pr-3", {"three.txt": "new head\n"}, start="pr-3")
+        self.forge.check(3, "success")
+        self.forge.finish("success")
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.merged(), [])
+        self.assertEqual(self.forge.pulls[3]["labels"], {"queue"})
+        self.assertEqual(self.files(f"train/{base}"), ["README", "seven.txt"])
+
+    def test_a_log_outage_after_the_search_started_is_read_again_by_the_next_call(self):
+        base = self.red_batch()
+        route = self.forge._route
+
+        def refused_merge(method, path, fields):
+            if (method, path) == ("POST", "merges") and fields["base"] == f"train/probe/{base}/3":
+                raise ApiError("gh: temporary failure (HTTP 503)", 503)
+            return route(method, path, fields)
+
+        def log_outage(method, path, fields):
+            if path == "actions/jobs/102/logs":
+                raise ApiError("gh: bad gateway (HTTP 502)", 502)
+            return route(method, path, fields)
+
+        for failure in (refused_merge, log_outage):
+            with mock.patch.object(self.forge, "_route", failure):
+                result = self.cli("train", "--workflow", "ci.yml", *self.SEARCH, github=self.forge)
+            self.assertNotEqual(result.code, 0)
+        self.assertEqual([self.forge.pulls[n]["labels"] for n in (3, 5, 7)], [{"queue"}] * 3)
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.run_branches(), [
+            f"train/{base}", f"train/probe/{base}/3", f"train/probe/{base}/5", f"train/probe/{base}/7",
+        ])
+        self.assertEqual([self.forge.pulls[n]["labels"] for n in (3, 5, 7)], [{"queue"}] * 3)
+
     def test_a_call_that_died_while_making_probes_is_finished_by_the_next(self):
         base = self.red_batch()
         self.forge.issue_search['repo:example/app is:issue is:open in:title,body "tests/test_cart.py"'] = [41]

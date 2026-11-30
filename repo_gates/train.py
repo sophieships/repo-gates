@@ -161,18 +161,20 @@ def _land(settings: common.Settings, default: str, members: list[common.Member],
         member, pull = waiting[0]
         if common.tree(default) != member.tree_before:
             return stop(f"`{default}` moved while the train ran.")
+        base = default
         if pull["base"]["ref"] != default:
             base = common.get_pull(member.number)["base"]["ref"]
-            if base != default:
-                if base != pull["base"]["ref"]:
-                    return stop(f"#{member.number} changed its base while landing.")
-                api(f"pulls/{member.number}", "PATCH", {"base": default})
+            if base not in (default, pull["base"]["ref"]):
+                return stop(f"#{member.number} changed its base while landing.")
         try:
+            refused = f"GitHub refused to change its base to `{default}`"
+            if base != default:
+                api(f"pulls/{member.number}", "PATCH", {"base": default})
+            refused = "GitHub refused the merge"
             common.merge_pull(member)
         except ApiError as exc:
             waiting.pop(0)
-            common.eject(pull, settings,
-                         f"the train's run passed ({run['html_url']}) but GitHub refused the merge: {exc}")
+            common.eject(pull, settings, f"the train's run passed ({run['html_url']}) but {refused}: {exc}")
             return stop(f"#{member.number} could not be merged.")
         landed.append(waiting.pop(0))
         common.unlabel(pull, *settings.queue_labels)

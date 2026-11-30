@@ -35,6 +35,8 @@ class Forge:
         self.refused: dict[int, int] = {}  # pull request -> HTTP status of its merge call
         self.recomputing: dict[int, int] = {}  # pull request -> merge calls GitHub answers 405 first
         self.delete_merged_branches = False
+        self.protected: set[str] = set()  # branches GitHub never deletes on merge
+        self.refused_retarget: set[int] = set()  # pull requests whose base change GitHub refuses
         self.unlisted_polls = 0  # how many listings a new run stays out of
         self.listing_lags = False  # the issue listing still shows merged pull requests
         self.finishing: tuple[int, str] | None = None  # listings until the newest run completes, its conclusion
@@ -101,7 +103,7 @@ class Forge:
         head = self.head(number)
         self.merge(pull["base"], head, f"Merge pull request #{number}")
         pull["merged_head"] = head
-        if self.delete_merged_branches:
+        if self.delete_merged_branches and pull["branch"] not in self.protected:
             self.git("branch", "-D", pull["branch"])
             for child in self.pulls.values():
                 if child["base"] == pull["branch"] and not child["merged_head"]:
@@ -137,6 +139,8 @@ class Forge:
         parts = path.split("/")
         if path == "":
             return {"default_branch": "main"}
+        if parts[0] == "branches":
+            return {"protected": path.removeprefix("branches/") in self.protected}
         if path.startswith("git/matching-refs/heads/"):
             prefix = "refs/heads/" + path.removeprefix("git/matching-refs/heads/")
             refs = self.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/")
@@ -171,6 +175,8 @@ class Forge:
             return self._pull(int(parts[1]))
         if parts[0] == "pulls" and method == "PATCH":
             number = int(parts[1])
+            if number in self.refused_retarget:
+                raise GateError(f"gh: Validation Failed: A pull request already exists for example:pr-{number}. (HTTP 422)")
             self.pulls[number]["base"] = fields["base"]
             return self._pull(number)
         if parts[0] == "pulls" and parts[-1] == "merge":
@@ -253,12 +259,13 @@ class Train(RepoCase):
         self.branch(f"pr-{number}", files, start)
         self.forge.open_pull(number, f"pr-{number}", **options)
 
-    def advance(self, *extra: str):
+    def advance(self, *extra: str, stacked: bool = True):
         def sleep(_seconds):
             self.forge.sleeps += 1
 
         with mock.patch("time.sleep", sleep):
-            result = self.cli("train", "--workflow", "ci.yml", *extra, github=self.forge)
+            result = self.cli("train", "--workflow", "ci.yml", *extra, *(("--stacked",) if stacked else ()),
+                              github=self.forge)
         self.assertEqual(result.code, 0, result.err)
         return result
 
@@ -366,6 +373,49 @@ class Train(RepoCase):
         self.advance()
 
         self.assertEqual(self.merged(), [3, 5])
+        self.assertNotIn(("PATCH", "pulls/5"), self.forge.writes)
+
+    def test_a_refused_retarget_ejects_the_child_and_the_queue_moves_on(self):
+        self.forge.refused_retarget = {5}
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"}, parent=3)
+        self.pull(9, {"nine.txt": "9\n"})
+        self.advance("--max-batch", "2")
+        self.forge.finish("success")
+
+        result = self.advance("--max-batch", "2")
+
+        self.assertEqual(self.merged(), [3])
+        self.assertNotIn("queue", self.forge.pulls[5]["labels"])
+        self.assertIn("GitHub refused to change its base to `main`", self.forge.comments[5][-1])
+        self.assertIn("#5 could not be merged.", result.out)
+        self.assertIn({"ref": "main"}, self.forge.dispatches)
+        self.assertEqual(self.forge.dispatches[-1], {"ref": self.trains()[0]})
+        self.assertIn("nine.txt", self.files(self.trains()[0]))
+
+    def test_without_stacked_a_pull_request_on_a_queued_branch_waits_for_its_base(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"}, parent=3)
+
+        result = self.advance(stacked=False)
+
+        self.assertIn("#5 waits: its base is pr-3", result.out)
+        self.assertEqual(self.files(self.trains()[0]), ["README", "three.txt"])
+
+    def test_a_fix_based_on_a_protected_release_branch_keeps_its_base(self):
+        self.forge.protected = {"release"}
+        self.branch("release", {"release.txt": "1.2\n"}, "main")
+        self.forge.open_pull(3, "release")
+        self.branch("fix", {"fix.txt": "fix\n"}, "release")
+        self.forge.open_pull(5, "fix", base="release")
+
+        result = self.advance()
+        self.forge.finish("success")
+        self.advance()
+
+        self.assertIn("#5 waits: its base is release", result.out)
+        self.assertEqual(self.merged(), [3])
+        self.assertEqual(self.forge.pulls[5]["base"], "release")
         self.assertNotIn(("PATCH", "pulls/5"), self.forge.writes)
 
     def test_a_child_whose_parent_has_not_passed_waits_for_it(self):

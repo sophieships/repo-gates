@@ -554,6 +554,7 @@ would run it a second time.
            with:
              workflow: ci.yml
              targeted-input: test_files # omit if the CI workflow does not support targeted runs
+             stacked: true # omit unless queued pull requests are based on each other's branches
              wait: ${{ github.event_name == 'workflow_dispatch' && '120' || '0' }}
    ```
 

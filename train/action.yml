@@ -28,6 +28,9 @@ inputs:
   targeted-input:
     description: String workflow_dispatch input that carries a probe's failing test files.
     default: ""
+  stacked:
+    description: true lets a pull request based on another queued pull request's unprotected branch ride as its child.
+    default: "false"
   token:
     description: Token gh uses. The job needs actions, contents, issues, pull-requests and statuses write, and checks read.
     default: ${{ github.token }}
@@ -51,8 +54,11 @@ runs:
         HOSTED_AUTHORS: ${{ inputs.hosted-authors }}
         HOSTED_INPUT: ${{ inputs.hosted-input }}
         TARGETED_INPUT: ${{ inputs.targeted-input }}
+        STACKED: ${{ inputs.stacked }}
       run: |
+        stacked=()
+        if [ "$STACKED" = true ]; then stacked=(--stacked); fi
         python3 -P -m repo_gates train --workflow "$WORKFLOW" --check "$CHECK" --label "$LABEL" \
           --priority-label "$PRIORITY_LABEL" \
           --max-batch "$MAX_BATCH" --wait "$WAIT" --hosted-authors "$HOSTED_AUTHORS" --hosted-input "$HOSTED_INPUT" \
-          --targeted-input "$TARGETED_INPUT"
+          --targeted-input "$TARGETED_INPUT" "${stacked[@]}"

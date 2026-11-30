@@ -73,6 +73,8 @@ def parser() -> argparse.ArgumentParser:
     t.add_argument("--hosted-authors", default="", help="space-separated PR author logins that need hosted runners")
     t.add_argument("--hosted-input", default="", help="workflow_dispatch input for whether a batch needs hosted runners")
     t.add_argument("--targeted-input", default="", help="workflow_dispatch input for a probe's failing test files")
+    t.add_argument("--stacked", action="store_true",
+                   help="let a pull request based on another queued pull request's unprotected branch ride as its child")
     t.add_argument("--dry-run", action="store_true", help="print the train and the queue; change nothing")
     t = sub.add_parser("public-text", help="fail text that names a private detail: a home path, host name, "
                                            "session id or private term")
@@ -134,7 +136,7 @@ def run(args: argparse.Namespace) -> int:
                                   priority_label=args.priority_label,
                                   hosted_authors=tuple(args.hosted_authors.split()),
                                   hosted_input=args.hosted_input,
-                                  targeted_input=args.targeted_input), args.dry_run)
+                                  targeted_input=args.targeted_input, stacked=args.stacked), args.dry_run)
     if args.command == "public-text":
         return run_public_text(args)
     if args.command == "metrics":

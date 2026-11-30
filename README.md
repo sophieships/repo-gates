@@ -563,7 +563,7 @@ it only the patterns run. See [docs/adopting.md](docs/adopting.md#10-the-public-
 ```
 repo-gates train --workflow ci.yml [--check "CI success"] [--label queue] [--priority-label queue-priority]
                  [--max-batch 5] [--wait 0] [--dry-run]
-                 [--hosted-authors "LOGIN ..."] [--hosted-input INPUT] [--targeted-input INPUT]
+                 [--hosted-authors "LOGIN ..."] [--hosted-input INPUT] [--targeted-input INPUT] [--stacked]
 ```
 
 A pull request's own check can then stay small (static checks and the tests its diff
@@ -583,9 +583,14 @@ the same repository as its base. It needs the same passing head check as a pull
 request based on the default branch. A stack rides in parent order. The train keeps
 the stack together up to `--max-batch` and leaves any remaining children queued for
 a later train. A child that cannot board with its parent waits with the parent's
-pull request number in the reason. If no queued pull request in the same repository
-heads the base branch, the reason is `its base is <branch>`. Once a parent has
-landed, a child outside that batch can ride when its base is the default branch.
+pull request number in the reason. Stacking is off unless the consumer repository
+sets `--stacked` (action input `stacked: true`), and a protected base branch, such as a
+long-lived release branch, never makes a stack: a fix based on it is meant for it. A
+pull request based on a branch that no queued pull request in the same repository
+heads, or on a protected one, waits with `its base is <branch>`. Once a parent has
+landed, a child outside that batch can ride when its base is the default branch. If
+GitHub refuses to change a stacked member's base, the train ejects that member as it
+does on a refused merge.
 
 The stack takes its root pull request's place in number order. A ready priority
 member gives the stack priority. A cleared member can bring the ancestors it
@@ -819,7 +824,7 @@ its dated metrics use, and grants `contents: read` and `issues: write`.
 `train/action.yml` (`uses: sophieships/repo-gates/train@<sha>`) runs `repo-gates train`
 the same way. Inputs are `workflow`, `check` (`CI success`), `label` (`queue`),
 `priority-label` (`queue-priority`), `max-batch` (5), `wait` (0), `hosted-authors`,
-`hosted-input`, `targeted-input` (all empty by default), and `token`.
+`hosted-input`, `targeted-input` (all empty by default), `stacked` (`false`), and `token`.
 It reads GitHub only, so its job needs no checkout.
 
 ## Development

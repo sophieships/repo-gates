@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import time
 from collections.abc import Iterable
@@ -34,6 +35,7 @@ class Settings:
     hosted_input: str = ""
     priority_label: str = DEFAULT_PRIORITY_LABEL
     targeted_input: str = ""
+    stacked: bool = False  # a pull request based on another queued one's branch rides as its child
 
     @property
     def queue_labels(self) -> tuple[str, str]:
@@ -156,14 +158,23 @@ def queued(settings: Settings, default: str) -> dict[int, QueuedPull]:
             pulls[number] = pull
             if repo := pull["head"]["repo"]:
                 heads.setdefault((repo["full_name"], pull["head"]["ref"]), []).append(number)
+
+    @functools.cache
+    def protected(branch: str) -> bool:
+        return api(f"branches/{quote(branch, safe='')}")["protected"]
+
     found = {}
     for number, pull in pulls.items():
         base = pull["base"]["ref"]
         repo = pull["base"]["repo"]["full_name"]
         own_branch = (pull["head"]["repo"] or {}).get("full_name") == repo
         parent = None
-        if base != default and own_branch:
+        if base != default and own_branch and settings.stacked:
             parent = next((n for n in heads.get((repo, base), ()) if n != number), None)
+            # A protected branch, such as a long-lived release branch, stays after its pull
+            # request merges, and a fix based on it is meant for it, not the default branch.
+            if parent is not None and protected(base):
+                parent = None
         if pull["draft"]:
             why = "draft"
         elif base != default and parent is None:

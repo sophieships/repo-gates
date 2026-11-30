@@ -12,17 +12,19 @@ Everything it needs is read from GitHub on each call, so a call that crashed at 
 step is finished by the next one:
 
 - No branch `train/<sha>`: assemble. Take the open, non-draft pull requests from the
-  repository's own branches into the default branch that carry either queue label and
-  whose check passed on their head. Cleared members ride together first, then ready
-  suspects ride alone. Otherwise priority pull requests come first, with both groups
-  in number order, up to --max-batch. Create
+  repository's own branches that carry either queue label and whose check passed on
+  their head. A pull request based on another queued pull request rides after its
+  ancestors. Cleared members ride together first, then a suspect rides with only its
+  ancestors. Otherwise priority chains come first, with both groups in number order
+  by their root, up to --max-batch. Create
   `train/<default branch sha>` and merge each head into it with the Merges API.
   Dispatch the workflow on the branch (workflow_dispatch) and exit.
 - The branch exists and its run is queued or in progress: exit.
 - The run succeeded: merge each member pull request, in the train's order. Before each
   merge the default branch's tree must equal the train's tree before that member, and
   after it the train's tree with that member, so what lands is what the run tested.
-  Remove both queue labels from each landed pull request. The default branch's new
+  Retarget stacked members to the default branch before merging them. Remove both
+  queue labels from each landed pull request. The default branch's new
   head gets a `merge train` commit status that links the run.
 - The run did not succeed but its check passed on the train's tip (a job after the
   check failed, such as the one that calls the train again): land as above.
@@ -45,35 +47,67 @@ from __future__ import annotations
 import time
 
 from . import train_common as common, train_search as search
-from .github import ApiError
+from .github import ApiError, api
+
+
+def _ready_chains(queued: dict[int, common.QueuedPull]) -> dict[int, tuple[int, ...]]:
+    chains = {}
+    for number, entry in queued.items():
+        if entry.why:
+            continue
+        chain = [number]
+        while (parent := queued[chain[-1]].parent) is not None:
+            if queued[parent].why or parent in chain:
+                break
+            chain.append(parent)
+        else:
+            chains[number] = tuple(reversed(chain))
+    return chains
+
+
+def _batch(settings: common.Settings, queued: dict[int, common.QueuedPull],
+           chains: dict[int, tuple[int, ...]]) -> list[int]:
+    ordered = sorted(chains, key=chains.__getitem__)
+    labels = {number: common.labels(queued[number].pull) for number in ordered}
+    suspects = [number for number in ordered if common.SUSPECT in labels[number]]
+    cleared = [number for number in ordered if settings.targeted_input and common.CLEARED in labels[number]
+               and not any(ancestor in suspects for ancestor in chains[number][:-1])]
+    priority = {chains[number][0] for number in ordered if settings.priority_label in labels[number]}
+    selected = cleared or suspects[:1] or sorted(ordered, key=lambda number: chains[number][0] not in priority)
+    return list(dict.fromkeys(ancestor for number in selected for ancestor in chains[number]))[:settings.max_batch]
 
 
 def _assemble(settings: common.Settings, default: str) -> bool:
     """Build and dispatch the next train. Returns whether to look again: true when
     nothing was dispatched but the queue changed."""
     queued = common.queued(settings, default)
-    for pull, why in queued:
-        if why:
-            print(f"#{pull['number']} waits: {why}")
-    ready = [pull for pull, why in queued if not why]
-    cleared = [pull for pull in ready if settings.targeted_input and common.CLEARED in common.labels(pull)]
-    suspects = [pull for pull in ready if common.SUSPECT in common.labels(pull)]
-    ready.sort(key=lambda pull: settings.priority_label not in common.labels(pull))
-    batch = cleared[:settings.max_batch] or suspects[:1] or ready[:settings.max_batch]
+    chains = _ready_chains(queued)
+    batch = _batch(settings, queued, chains)
+    for number, entry in queued.items():
+        if entry.why:
+            print(f"#{number} waits: {entry.why}")
+        elif entry.parent is not None and number not in chains:
+            print(f"#{number} waits: parent #{entry.parent} is not aboard.")
+        elif entry.parent is not None and number not in batch:
+            print(f"#{number} waits for the next train with parent #{entry.parent}.")
     if not batch:
         print("No queued pull request is ready; nothing to assemble.")
         return False
     base = common.branch_head(default)
     branch = common.PREFIX + base
     common.create_branch(branch, base)
-    tip, aboard = base, []
-    for pull in batch:
-        number = pull["number"]
+    tip, aboard = base, {}
+    for number in batch:
+        entry = queued[number]
+        pull, parent = entry.pull, entry.parent
+        if parent is not None and parent not in aboard:
+            print(f"#{number} waits: parent #{parent} is not aboard.")
+            continue
         try:
-            merge = common.merge_into_train(branch, pull["head"]["sha"], number)
+            merge = common.merge_into_train(branch, pull["head"]["sha"], number, parent)
         except ApiError as exc:
             if exc.status == 409 and aboard:
-                ahead = ", ".join(f"#{p['number']}" for p in aboard)
+                ahead = ", ".join(f"#{n}" for n in aboard)
                 print(f"#{number} conflicts with {ahead} ahead of it; it waits for the next train.")
             elif exc.status == 409:
                 common.eject(pull, settings, f"it conflicts with `{default}`.")
@@ -84,12 +118,12 @@ def _assemble(settings: common.Settings, default: str) -> bool:
             common.eject(pull, settings, f"`{default}` already contains its head.")
             continue
         tip = merge["sha"]
-        aboard.append(pull)
+        aboard[number] = pull
     if not aboard:
         common.delete_branch(branch)
         return True
-    common.dispatch(settings, branch, tip, pulls=aboard)
-    numbers = ", ".join(f"#{p['number']}" for p in aboard)
+    common.dispatch(settings, branch, tip, pulls=aboard.values())
+    numbers = ", ".join(f"#{n}" for n in aboard)
     print(f"Train {branch}: {numbers}; dispatched {settings.workflow} on it.")
     return False
 
@@ -109,15 +143,28 @@ def _land(settings: common.Settings, default: str, members: list[common.Member],
             print(f"{common.numbers([m for m, _ in landed])} landed without the rest of the train, a tree no run tested; "
                   f"dispatched {settings.workflow} on {default}.")
 
-    for member, pull in waiting:
-        if (pull["state"] != "open" or pull["head"]["sha"] != member.head
-                or common.labels(pull).isdisjoint(settings.queue_labels)):
-            common.unlabel(pull, common.CLEARED)
-            return stop(f"#{member.number} changed while the train ran.")
+    ahead = {}
+    for member, pull in pulls:
+        if not pull["merged"]:
+            if (pull["state"] != "open" or pull["head"]["sha"] != member.head
+                    or common.labels(pull).isdisjoint(settings.queue_labels)):
+                common.unlabel(pull, common.CLEARED)
+                return stop(f"#{member.number} changed while the train ran.")
+            if pull["base"]["ref"] != default:
+                parent = ahead.get(member.parent)
+                if parent is None or parent["head"]["ref"] != pull["base"]["ref"]:
+                    return stop(f"#{member.number} changed its base while the train ran.")
+        ahead[member.number] = pull
     while waiting:
         member, pull = waiting[0]
         if common.tree(default) != member.tree_before:
             return stop(f"`{default}` moved while the train ran.")
+        if pull["base"]["ref"] != default:
+            base = common.get_pull(member.number)["base"]["ref"]
+            if base != default:
+                if base != pull["base"]["ref"]:
+                    return stop(f"#{member.number} changed its base while landing.")
+                api(f"pulls/{member.number}", "PATCH", {"base": default})
         try:
             common.merge_pull(member)
         except ApiError as exc:
@@ -177,8 +224,12 @@ def _describe(settings: common.Settings, default: str, trains: dict[str, str],
         state = "no run" if run is None else f"run {run['html_url']} {run['conclusion'] or run['status']}"
         print(f"Train {branch}: {common.numbers(common.members(branch, tip)) or 'no member'}; {state}.")
         search.describe(settings, probes.get(branch, {}))
-    for pull, why in common.queued(settings, default):
-        print(f"#{pull['number']} queued: {why or 'ready'}")
+    queued = common.queued(settings, default)
+    chains = _ready_chains(queued)
+    for number, entry in queued.items():
+        parent = f" (stacked on #{entry.parent})" if entry.parent is not None else ""
+        why = entry.why or ("ready" if number in chains else "waiting for its parent")
+        print(f"#{number} queued: {why}{parent}")
 
 
 def run(settings: common.Settings, dry_run: bool) -> int:

@@ -34,6 +34,7 @@ class Forge:
         self.statuses: dict[str, dict] = {}
         self.refused: dict[int, int] = {}  # pull request -> HTTP status of its merge call
         self.recomputing: dict[int, int] = {}  # pull request -> merge calls GitHub answers 405 first
+        self.delete_merged_branches = False
         self.unlisted_polls = 0  # how many listings a new run stays out of
         self.listing_lags = False  # the issue listing still shows merged pull requests
         self.finishing: tuple[int, str] | None = None  # listings until the newest run completes, its conclusion
@@ -96,9 +97,15 @@ class Forge:
         return commit
 
     def merge_pull(self, number: int) -> None:
+        pull = self.pulls[number]
         head = self.head(number)
-        self.merge("main", head, f"Merge pull request #{number}")
-        self.pulls[number]["merged_head"] = head
+        self.merge(pull["base"], head, f"Merge pull request #{number}")
+        pull["merged_head"] = head
+        if self.delete_merged_branches:
+            self.git("branch", "-D", pull["branch"])
+            for child in self.pulls.values():
+                if child["base"] == pull["branch"] and not child["merged_head"]:
+                    child["base"] = pull["base"]
 
     def _pull(self, number: int) -> dict:
         pull = self.pulls[number]
@@ -106,7 +113,8 @@ class Forge:
                 "state": "closed" if pull["merged_head"] else "open",
                 "user": {"login": pull["author"]},
                 "base": {"ref": pull["base"], "repo": {"full_name": "example/app"}},
-                "head": {"sha": self.head(number), "repo": {"full_name": pull["repo"]}}, "labels": [{"name": n} for n in sorted(pull["labels"])]}
+                "head": {"sha": self.head(number), "ref": pull["branch"], "repo": {"full_name": pull["repo"]}},
+                "labels": [{"name": n} for n in sorted(pull["labels"])]}
 
     def _commit(self, ref: str) -> dict:
         sha, *parents = self.git("rev-list", "--parents", "-n", "1", ref).split()
@@ -161,6 +169,10 @@ class Forge:
             return [{"number": 1}, *({"number": n, "pull_request": {}} for n in numbers)]
         if parts[0] == "pulls" and method == "GET":
             return self._pull(int(parts[1]))
+        if parts[0] == "pulls" and method == "PATCH":
+            number = int(parts[1])
+            self.pulls[number]["base"] = fields["base"]
+            return self._pull(number)
         if parts[0] == "pulls" and parts[-1] == "merge":
             number = int(parts[1])
             if number in self.refused:
@@ -234,8 +246,11 @@ class Train(RepoCase):
         self.commit(name)
         git(self.repo, "checkout", "-q", "change")
 
-    def pull(self, number: int, files: dict[str, str], **options) -> None:
-        self.branch(f"pr-{number}", files)
+    def pull(self, number: int, files: dict[str, str], *, parent: int | None = None, **options) -> None:
+        start = "main"
+        if parent is not None:
+            start = options["base"] = f"pr-{parent}"
+        self.branch(f"pr-{number}", files, start)
         self.forge.open_pull(number, f"pr-{number}", **options)
 
     def advance(self, *extra: str):
@@ -320,6 +335,116 @@ class Train(RepoCase):
         self.assertIn("#12 waits: `CI success` has not passed on its head", result.out)
         self.assertIn("#13 waits: its branch is in another repository", result.out)
         self.assertNotIn("#10", result.out)
+
+    def test_a_green_stack_lands_parent_first_and_retargets_each_child_before_its_merge(self):
+        self.pull(7, {"seven.txt": "7\n"})
+        self.pull(3, {"three.txt": "3\n"}, parent=7)
+        self.pull(5, {"five.txt": "5\n"}, parent=3)
+
+        result = self.advance()
+        train = self.trains()[0]
+        self.assertIn(f"Train {train}: #7, #3, #5;", result.out)
+        tested = self.sha(f"{train}^{{tree}}")
+        self.forge.finish("success")
+        self.advance()
+
+        self.assertEqual([write for write in self.forge.writes if write[1].startswith("pulls/")], [
+            ("PUT", "pulls/7/merge"), ("PATCH", "pulls/3"), ("PUT", "pulls/3/merge"),
+            ("PATCH", "pulls/5"), ("PUT", "pulls/5/merge"),
+        ])
+        self.assertEqual(self.sha("main^{tree}"), tested)
+        self.assertEqual(self.files("main"), ["README", "five.txt", "seven.txt", "three.txt"])
+        self.assertEqual(self.run_branches(), [train])
+
+    def test_a_child_github_retargets_on_branch_deletion_lands_without_a_patch(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"}, parent=3)
+        self.forge.delete_merged_branches = True
+        self.advance()
+        self.forge.finish("success")
+
+        self.advance()
+
+        self.assertEqual(self.merged(), [3, 5])
+        self.assertNotIn(("PATCH", "pulls/5"), self.forge.writes)
+
+    def test_a_child_whose_parent_has_not_passed_waits_for_it(self):
+        self.pull(3, {"three.txt": "3\n"}, check="failure")
+        self.pull(5, {"five.txt": "5\n"}, parent=3)
+
+        result = self.advance()
+
+        self.assertIn("#5 waits: parent #3 is not aboard.", result.out)
+        self.assertEqual(self.forge.writes, [])
+        self.assertEqual(self.forge.pulls[5]["labels"], {"queue"})
+        self.assertIn("#5 queued: waiting for its parent (stacked on #3)", self.advance("--dry-run").out)
+
+    def test_a_child_waits_when_a_conflict_ejects_its_parent(self):
+        self.pull(3, {"README": "three\n"})
+        self.pull(5, {"five.txt": "5\n"}, parent=3)
+        self.branch("main", {"README": "default\n"})
+
+        result = self.advance()
+
+        self.assertIn("#5 waits: parent #3 is not aboard.", result.out)
+        self.assertEqual(self.forge.pulls[3]["labels"], set())
+        self.assertEqual(self.forge.pulls[5]["labels"], {"queue"})
+        self.assertEqual(self.run_branches(), [])
+
+    def test_a_branch_with_only_a_fork_or_unqueued_head_is_not_a_stacked_base(self):
+        self.pull(3, {"three.txt": "3\n"}, fork=True)
+        self.pull(5, {"five.txt": "5\n"}, parent=3)
+        self.pull(7, {"seven.txt": "7\n"}, labels=())
+        self.pull(9, {"nine.txt": "9\n"}, parent=7)
+
+        result = self.advance()
+
+        self.assertIn("#5 waits: its base is pr-3", result.out)
+        self.assertIn("#9 waits: its base is pr-7", result.out)
+        self.assertEqual(self.run_branches(), [])
+
+    def test_batch_limit_defers_the_tail_of_a_stack(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"}, parent=3)
+        self.pull(7, {"seven.txt": "7\n"}, parent=5)
+        self.forge.delete_merged_branches = True
+
+        result = self.advance("--max-batch", "2")
+
+        self.assertIn(f"Train {self.trains()[0]}: #3, #5;", result.out)
+        self.assertIn("#7 waits for the next train with parent #5.", result.out)
+        self.forge.finish("success")
+        result = self.advance("--max-batch", "2")
+        self.assertEqual(self.merged(), [3, 5])
+        self.assertIn(f"Train {self.trains()[0]}: #7;", result.out)
+
+    def test_a_priority_child_brings_its_chain_ahead_of_ordinary_pull_requests(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(7, {"seven.txt": "7\n"})
+        self.pull(5, {"five.txt": "5\n"}, parent=7, labels=("queue-priority",))
+
+        result = self.advance()
+
+        self.assertIn(f"Train {self.trains()[0]}: #7, #5, #3;", result.out)
+
+    def test_a_suspect_child_rides_with_only_its_ancestors(self):
+        self.pull(3, {"three.txt": "3\n"}, labels=("queue-priority",))
+        self.pull(7, {"seven.txt": "7\n"})
+        self.pull(9, {"nine.txt": "9\n"}, parent=7, labels=("queue", "queue-suspect"))
+        self.pull(11, {"eleven.txt": "11\n"}, parent=9)
+
+        result = self.advance()
+
+        self.assertIn(f"Train {self.trains()[0]}: #7, #9;", result.out)
+
+    def test_a_cleared_child_brings_its_ancestors_on_the_cleared_ride(self):
+        self.pull(3, {"three.txt": "3\n"}, labels=("queue", "queue-suspect"))
+        self.pull(7, {"seven.txt": "7\n"})
+        self.pull(9, {"nine.txt": "9\n"}, parent=7, labels=("queue", "queue-cleared"))
+
+        result = self.advance(*self.SEARCH)
+
+        self.assertIn(f"Train {self.trains()[0]}: #7, #9;", result.out)
 
     def test_a_priority_pull_request_rides_before_older_queued_pull_requests(self):
         self.pull(5, {"five.txt": "5\n"})
@@ -490,6 +615,34 @@ class Train(RepoCase):
                 self.assertEqual(self.forge.pulls[number]["labels"], {"queue"})
                 body, = self.forge.comments[number]
                 self.assertTrue(body.endswith("<!-- repo-gates: train run 1 -->"))
+
+    def test_a_failed_parent_probe_leaves_descendants_queued_even_if_they_finished_first(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"}, parent=3)
+        self.pull(7, {"seven.txt": "7\n"}, parent=5)
+        self.advance(*self.SEARCH)
+        self.forge.finish("failure")
+        self.forge.job_logs[102] = self.fixture("train_pytest_failure.txt")
+        self.advance(*self.SEARCH)
+        failure = self.fixture("train_probe_pytest_failure.txt")
+        self.finish_probe(5, "failure", failure)
+        self.finish_probe(7, "success")
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.forge.pulls[5]["labels"], {"queue"})
+        self.assertEqual(self.forge.pulls[7]["labels"], {"queue"})
+        self.finish_probe(3, "failure", failure)
+        result = self.advance(*self.SEARCH)
+
+        self.assertEqual(self.forge.pulls[3]["labels"], set())
+        self.assertEqual(self.forge.pulls[5]["labels"], {"queue", "queue-suspect"})
+        self.assertEqual(self.forge.pulls[7]["labels"], {"queue", "queue-suspect"})
+        self.assertIn("removed this pull request from the queue", self.forge.comments[3][-1])
+        self.assertIn("undecided", result.out)
+        for number in (5, 7):
+            self.assertIn("ancestor #3 failed its probe", self.forge.comments[number][-1])
+        self.assertEqual(self.trains(), [])
 
     def test_failing_files_from_two_jobs_share_one_list(self):
         base = self.red_batch()

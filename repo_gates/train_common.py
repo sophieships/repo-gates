@@ -17,7 +17,7 @@ CLEARED = "queue-cleared"
 DEFAULT_PRIORITY_LABEL = "queue-priority"
 STATUS = "merge train"  # commit status on the default branch's head after a landing
 MERGE_MESSAGE = "Merge pull request #{number} into the merge train"
-MEMBER = re.compile(r"^Merge pull request #(\d+) into the merge train")
+MEMBER = re.compile(r"^Merge pull request #(\d+) into the merge train(?:\n\nStacked on #(\d+))?")
 RUN_POLLS = 12  # a dispatched run is listed within seconds; wait up to a minute for it
 RUN_POLL_SECONDS = 5
 MERGE_TRIES = 6  # GitHub answers 405 while it recomputes mergeability after the merge before
@@ -46,6 +46,14 @@ class Member:
     head: str  # the pull request head the train merged
     tree: str  # the train's tree with this member
     tree_before: str  # the train's tree before this member
+    parent: int | None = None
+
+
+@dataclass(frozen=True)
+class QueuedPull:
+    pull: dict
+    why: str
+    parent: int | None
 
 
 def default_branch() -> str:
@@ -134,30 +142,40 @@ def passed(sha: str, check: str) -> bool:
     return newest is not None and newest["status"] == "completed" and newest["conclusion"] == "success"
 
 
-def queued(settings: Settings, default: str) -> list[tuple[dict, str]]:
+def queued(settings: Settings, default: str) -> dict[int, QueuedPull]:
     """Each open pull request with either queue label, lowest number first, and why it is not
     ready ('' when it is)."""
     pull_numbers = set()
     for label in dict.fromkeys(settings.queue_labels):
         issues = api("issues", fields={"labels": label, "state": "open", "per_page": "100"})
         pull_numbers.update(issue["number"] for issue in issues if "pull_request" in issue)
-    found = []
+    pulls, heads = {}, {}
     for number in sorted(pull_numbers):
         pull = get_pull(number)
-        if pull["state"] != "open":
-            continue  # the issue listing still shows a pull request for seconds after it merges
+        if pull["state"] == "open" and not labels(pull).isdisjoint(settings.queue_labels):
+            pulls[number] = pull
+            if repo := pull["head"]["repo"]:
+                heads.setdefault((repo["full_name"], pull["head"]["ref"]), []).append(number)
+    found = {}
+    for number, pull in pulls.items():
+        base = pull["base"]["ref"]
+        repo = pull["base"]["repo"]["full_name"]
+        own_branch = (pull["head"]["repo"] or {}).get("full_name") == repo
+        parent = None
+        if base != default and own_branch:
+            parent = next((n for n in heads.get((repo, base), ()) if n != number), None)
         if pull["draft"]:
             why = "draft"
-        elif pull["base"]["ref"] != default:
-            why = f"its base is {pull['base']['ref']}"
-        elif (pull["head"]["repo"] or {}).get("full_name") != pull["base"]["repo"]["full_name"]:
+        elif base != default and parent is None:
+            why = f"its base is {base}"
+        elif not own_branch:
             # The train's run gets the workflow's token and secrets; a fork's own run does not.
             why = "its branch is in another repository"
         elif not passed(pull["head"]["sha"], settings.check):
             why = f"`{settings.check}` has not passed on its head"
         else:
             why = ""
-        found.append((pull, why))
+        found[number] = QueuedPull(pull, why, parent)
     return found
 
 
@@ -221,17 +239,21 @@ def members(branch: str, tip: str) -> list[Member]:
         if len(commit["parents"]) != 2 or not number:
             raise GateError(f"{branch} is not {base} plus the train's merges: {sha} is not one of them; "
                             "delete the branch and the next call assembles a new train")
-        chain.append((int(number.group(1)), commit["parents"][1]["sha"], commit["commit"]["tree"]["sha"]))
+        parent = int(number[2]) if number[2] else None
+        chain.append((int(number[1]), commit["parents"][1]["sha"], commit["commit"]["tree"]["sha"], parent))
         sha = commit["parents"][0]["sha"]
     aboard, before = [], tree(base)
-    for number, head, merged_tree in reversed(chain):
-        aboard.append(Member(number, head, merged_tree, before))
+    for number, head, merged_tree, parent in reversed(chain):
+        aboard.append(Member(number, head, merged_tree, before, parent))
         before = merged_tree
     return aboard
 
 
-def merge_into_train(branch: str, head: str, number: int) -> dict | None:
-    return merge_into_branch(branch, head, MERGE_MESSAGE.format(number=number))
+def merge_into_train(branch: str, head: str, number: int, parent: int | None) -> dict | None:
+    message = MERGE_MESSAGE.format(number=number)
+    if parent is not None:
+        message += f"\n\nStacked on #{parent}"
+    return merge_into_branch(branch, head, message)
 
 
 def merge_into_branch(branch: str, head: str, message: str) -> dict | None:

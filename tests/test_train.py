@@ -1225,10 +1225,13 @@ class Train(RepoCase):
         self.assertEqual(self.files(self.trains()[0]), ["README", "shared.txt"])
         self.assertEqual(git(self.repo, "show", f"{self.trains()[0]}:shared.txt"), "four\n")
         self.assertEqual(self.forge.pulls[3]["labels"], set())
-        self.assertIn("it conflicts with `main`.", self.forge.comments[3][0])
+        self.assertIn("it conflicts with `main` (GitHub answered: Merge conflict (HTTP 409)).",
+                      self.forge.comments[3][0])
+        self.assertIn("#3 conflicts with main (Merge conflict (HTTP 409)).", result.out)
         self.assertEqual(self.forge.pulls[5]["labels"], {"queue"})
         self.assertNotIn(5, self.forge.comments)
-        self.assertIn("#5 conflicts with #4 ahead of it; it waits for the next train.", result.out)
+        self.assertIn("#5 conflicts with #4 ahead of it (Merge conflict (HTTP 409)); it waits for the next train.",
+                      result.out)
 
     def test_main_moving_during_the_run_rebuilds_the_train_on_the_new_main(self):
         self.pull(3, {"three.txt": "3\n"})

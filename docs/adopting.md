@@ -515,6 +515,7 @@ would run it a second time.
      actions: write
      checks: read
      contents: write
+     issues: write
      pull-requests: write
      statuses: write
    concurrency:
@@ -534,7 +535,9 @@ would run it a second time.
    ```
 
    `workflows:` takes the CI workflow's `name:`, `workflow:` its file name. One call
-   takes seconds and holds no runner while the suite runs.
+   takes seconds and holds no runner while the suite runs. `actions: write` includes
+   the read permission needed to download failed job logs. `issues: write` allows
+   the train to comment on open issues that name failing tests.
 4. Tell agents, in the repo's AGENTS.md, to add `queue` where they used to set
    auto-merge, and that a pull request the train removed has a comment saying why.
 5. A workflow that reruns failed CI jobs skips the `train/` branches: the train reads

@@ -587,6 +587,15 @@ died at any step is finished by the next one.
 | the run failed, several members | Adds `queue-suspect` to each and comments. Suspects then ride one per train, so the pull request that fails alone is the one removed and the others land. |
 | the run was cancelled or failed only in jobs no runner picked up, the default branch moved, or a member got a new commit or lost its label | Deletes the branch and assembles again; nobody is removed. |
 
+After handling the pull requests on a failed run, the train reads up to 10 failed
+job logs for pytest, Vitest, and Playwright failures. It takes up to 20 distinct
+test IDs and makes up to 20 searches of open issue titles and bodies in the same
+repository. For pytest, it searches for the node ID without parameters, then for
+the file path if the node ID has no matches. For Vitest and Playwright, it searches
+for the file path. Each matching issue gets one comment per run with the run URL,
+the pull requests, and the matching test IDs. The train logs API errors and
+continues handling the queue.
+
 A pull request from a fork never boards: the train's run gets the workflow's token and
 secrets, which a fork's own run does not. Anyone who can push to the repository can
 already merge a pull request whose check passed, and the train gives them nothing
@@ -611,9 +620,12 @@ therefore starts the train's workflow on a `train/` branch, and that call passes
 `--wait 120`: the run is still in progress while its last job runs and completes
 seconds later.
 
-The workflow needs a `workflow_dispatch` trigger that runs the whole suite. Until a
-ruleset requires the train, a direct merge still works; it moves the default branch,
-so a train in flight is rebuilt on the new commit when its run ends. See
+The workflow needs a `workflow_dispatch` trigger that runs the whole suite. The
+train token needs `actions: read` to download job logs and `issues: write` to post
+issue comments. The train already needs `actions: write` to dispatch workflows,
+and that permission includes `actions: read`. Until a ruleset requires the train,
+a direct merge still works; it moves the default branch, so a train in flight is
+rebuilt on the new commit when its run ends. See
 [docs/adopting.md](docs/adopting.md#a-merge-train).
 
 ### Route batches to GitHub-hosted runners

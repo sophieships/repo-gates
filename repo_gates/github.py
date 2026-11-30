@@ -83,10 +83,12 @@ class ApiError(GateError):
         self.status = status
 
 
-def api(path: str, method: str = "GET", fields: dict[str, str] | None = None) -> Any:
-    """Call the REST API of the repository gh resolves; path is relative to the
-    repository. fields go in the query of a GET and in the body otherwise."""
-    args = ["api", "--method", method, f"repos/{{owner}}/{{repo}}/{path}".rstrip("/")]
+def api(path: str, method: str = "GET", fields: dict[str, str] | None = None, *,
+        repository: bool = True, raw: bool = False) -> Any:
+    """Call the REST API of the repository gh resolves, or an API-wide path.
+    Fields go in the query of a GET and in the body otherwise."""
+    endpoint = f"repos/{{owner}}/{{repo}}/{path}".rstrip("/") if repository else path
+    args = ["api", "--method", method, endpoint]
     for key, value in (fields or {}).items():
         args += ["-f", f"{key}={value}"]
     try:
@@ -94,6 +96,8 @@ def api(path: str, method: str = "GET", fields: dict[str, str] | None = None) ->
     except GateError as exc:
         status = re.search(r"\(HTTP (\d{3})\)", str(exc))
         raise ApiError(str(exc), int(status.group(1)) if status else None) from exc
+    if raw:
+        return out
     return json.loads(out) if out.strip() else None
 
 

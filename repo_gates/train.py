@@ -25,7 +25,8 @@ step is finished by the next one:
   check failed, such as the one that calls the train again): land as above.
 - The run failed: a train of one loses the label and gets a comment. A larger train
   gets `queue-suspect` on every member, and suspects then ride one per train, so the
-  pull request that fails alone is the one removed.
+  pull request that fails alone is the one removed. The train also comments on open
+  issues that name the failing tests.
 - The run was cancelled or failed only in jobs no runner picked up, the default branch
   moved, or a member changed: delete the branch and assemble again.
 
@@ -38,8 +39,9 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from itertools import islice
 from urllib.parse import quote
 
 from .github import ApiError, api
@@ -53,6 +55,14 @@ MEMBER = re.compile(r"^Merge pull request #(\d+) into the merge train")
 RUN_POLLS = 12  # a dispatched run is listed within seconds; wait up to a minute for it
 RUN_POLL_SECONDS = 5
 MERGE_TRIES = 6  # GitHub answers 405 while it recomputes mergeability after the merge before
+MAX_FAILED_JOBS = 10
+MAX_TEST_IDS = 20
+MAX_ISSUE_SEARCHES = 20
+LOG_TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\s+")
+LOG_COLOR = re.compile(r"\x1b\[[0-9;]*m")
+PYTEST_FAILURE = re.compile(r"FAILED\s+([^\s\[]+(?:\[.*?\])?)(?:\s+-\s+.*)?$")
+VITEST_FAILURE = re.compile(r"FAIL\s+(.+?)\s+>\s+")
+PLAYWRIGHT_FAILURE = re.compile(r"✘\s+(?:\d+\s+)?(?:\[[^\]]+\]\s+›\s+)?(.+?):\d+(?=[:\s]|$)")
 
 
 @dataclass(frozen=True)
@@ -147,10 +157,13 @@ def _run_of(settings: Settings, branch: str, tip: str) -> dict | None:
     return max((run for run in runs if run["head_sha"] == tip), key=lambda run: run["id"], default=None)
 
 
-def _no_runner(settings: Settings, run: dict) -> bool:
+def _run_jobs(run_id: int, page: int = 1) -> dict:
+    return api(f"actions/runs/{run_id}/jobs", fields={"filter": "latest", "per_page": "100", "page": str(page)})
+
+
+def _no_runner(settings: Settings, jobs: list[dict]) -> bool:
     """Whether the run failed only in jobs no runner picked up: the machines failed, and
     the run says nothing about the tree."""
-    jobs = api(f"actions/runs/{run['id']}/jobs", fields={"filter": "latest", "per_page": "100"})["jobs"]
     failed = [job for job in jobs if job["name"] != settings.check
               and job["conclusion"] not in ("success", "skipped", "neutral")]
     return bool(failed) and not any(job["runner_name"] for job in failed)
@@ -287,18 +300,117 @@ def _land(settings: Settings, default: str, members: list[Member], run: dict) ->
     print(f"Landed {_numbers(members)} on {default}: the tree run {run['html_url']} tested.")
 
 
-def _red(settings: Settings, members: list[Member], run: dict) -> None:
+def _failed_test_ids(log: str) -> Iterator[str]:
+    for line in log.splitlines():
+        line = LOG_TIMESTAMP.sub("", LOG_COLOR.sub("", line).strip()).strip()
+        for pattern in (PYTEST_FAILURE, VITEST_FAILURE, PLAYWRIGHT_FAILURE):
+            if match := pattern.match(line):
+                yield match[1]
+                break
+
+
+def _failure_issues(repo: str, test_ids: Iterable[str]) -> dict[int, list[str]]:
+    matches: dict[int, list[str]] = {}
+    searched: dict[str, set[int] | None] = {}
+    remaining = MAX_ISSUE_SEARCHES
+    for test_id in test_ids:
+        file, sep, test = test_id.partition("::")
+        terms = (file + sep + test.split("[", 1)[0], file) if sep else (file,)
+        for term in terms:
+            if term not in searched:
+                if not remaining:
+                    break
+                issues: set[int] = set()
+                searched[term] = issues
+                quoted = term.replace("\\", "\\\\").replace('"', '\\"')
+                query = f'repo:{repo} is:issue is:open in:title,body "{quoted}"'
+                page = 1
+                while remaining:
+                    remaining -= 1
+                    try:
+                        result = api("search/issues", fields={"q": query, "per_page": "100", "page": str(page)},
+                                     repository=False)
+                    except ApiError as exc:
+                        print(f"Could not search for {term}: {str(exc).splitlines()[0]}")
+                        if not issues:
+                            searched[term] = None
+                        break
+                    issues.update(issue["number"] for issue in result["items"])
+                    if len(result["items"]) < 100 or page * 100 >= min(result["total_count"], 1000):
+                        break
+                    page += 1
+            issues = searched[term]
+            if issues is None:
+                break
+            if issues:
+                for number in sorted(issues):
+                    matches.setdefault(number, []).append(test_id)
+                break
+    return matches
+
+
+def _already_reported(number: int, run: dict, marker: str) -> bool:
+    page = 1
+    while True:
+        comments = api(f"issues/{number}/comments", fields={"since": run["created_at"], "per_page": "100",
+                                                            "page": str(page)})
+        if any(comment["body"].endswith(marker) for comment in comments):
+            return True
+        if len(comments) < 100:
+            return False
+        page += 1
+
+
+def _failed_jobs(run_id: int, listing: dict) -> Iterator[dict]:
+    for page in range(1, (listing["total_count"] + 99) // 100 + 1):
+        if page > 1:
+            try:
+                listing = _run_jobs(run_id, page)
+            except ApiError as exc:
+                print(f"Could not list jobs for run {run_id}: {str(exc).splitlines()[0]}")
+                return
+        yield from (job for job in listing["jobs"] if job["conclusion"] == "failure")
+
+
+def _report_failed_tests(repo: str, members: list[Member], run: dict, jobs: dict) -> None:
+    test_ids: dict[str, None] = {}
+    for job in islice(_failed_jobs(run["id"], jobs), MAX_FAILED_JOBS):
+        try:
+            log = api(f"actions/jobs/{job['id']}/logs", raw=True)
+        except ApiError as exc:
+            print(f"Could not read logs for job {job['id']}: {str(exc).splitlines()[0]}")
+            continue
+        for test_id in _failed_test_ids(log):
+            test_ids[test_id] = None
+            if len(test_ids) == MAX_TEST_IDS:
+                break
+        if len(test_ids) == MAX_TEST_IDS:
+            break
+
+    marker = f"<!-- repo-gates: train run {run['id']} -->"
+    for number, matched_ids in _failure_issues(repo, test_ids).items():
+        ids = "\n".join(f"    {test_id}" for test_id in matched_ids)
+        try:
+            if not _already_reported(number, run, marker):
+                _comment(number, f"The merge train's run with {_numbers(members)} failed: {run['html_url']}\n\n"
+                                 f"Failing tests named in this issue:\n\n{ids}\n\n{marker}")
+        except ApiError as exc:
+            print(f"Could not report the failure on issue #{number}: {str(exc).splitlines()[0]}")
+
+
+def _red(settings: Settings, members: list[Member], run: dict, jobs: dict) -> None:
     pulls = [api(f"pulls/{m.number}") for m in members]
     if len(members) == 1:
         _eject(pulls[0], settings, f"the full run failed with this pull request alone on the train: {run['html_url']}")
-        return
-    for pull in pulls:
-        if SUSPECT not in _labels(pull):
-            api(f"issues/{pull['number']}/labels", "POST", {"labels[]": SUSPECT})
-        _comment(pull["number"], f"The merge train's run with {_numbers(members)} failed: {run['html_url']}\n\n"
-                                 "Each of them now rides a train alone; the one that fails alone is removed "
-                                 "from the queue.")
-    print(f"Run {run['html_url']} failed with {_numbers(members)}; each is retested alone.")
+    else:
+        for pull in pulls:
+            if SUSPECT not in _labels(pull):
+                api(f"issues/{pull['number']}/labels", "POST", {"labels[]": SUSPECT})
+            _comment(pull["number"], f"The merge train's run with {_numbers(members)} failed: {run['html_url']}\n\n"
+                                     "Each of them now rides a train alone; the one that fails alone is removed "
+                                     "from the queue.")
+        print(f"Run {run['html_url']} failed with {_numbers(members)}; each is retested alone.")
+    _report_failed_tests(pulls[0]["base"]["repo"]["full_name"], members, run, jobs)
 
 
 def _settle(settings: Settings, default: str, branch: str, tip: str) -> bool:
@@ -325,10 +437,12 @@ def _settle(settings: Settings, default: str, branch: str, tip: str) -> bool:
             _land(settings, default, members, run)
         elif run["conclusion"] in ("cancelled", "skipped"):
             print(f"Run {run['html_url']} was {run['conclusion']}; {_numbers(members)} stays queued.")
-        elif _no_runner(settings, run):
-            print(f"No runner picked up the failed jobs of {run['html_url']}; {_numbers(members)} stays queued.")
         else:
-            _red(settings, members, run)
+            jobs = _run_jobs(run["id"])
+            if _no_runner(settings, jobs["jobs"]):
+                print(f"No runner picked up the failed jobs of {run['html_url']}; {_numbers(members)} stays queued.")
+            else:
+                _red(settings, members, run, jobs)
     api(f"git/refs/heads/{branch}", "DELETE")
     return True
 

@@ -6,9 +6,11 @@ conflict and "the tree that landed is the tree that was tested" compares git tre
 
 import json
 import subprocess
+from pathlib import Path
 from unittest import mock
 from urllib.parse import unquote
 
+from repo_gates.github import ApiError
 from repo_gates.gitio import GateError
 from tests.helpers import RepoCase, git
 
@@ -23,6 +25,10 @@ class Forge:
         self.runs: list[dict] = []
         self.dispatches: list[dict] = []
         self.comments: dict[int, list[str]] = {}
+        self.job_logs: dict[int, str] = {}
+        self.log_reads: list[int] = []
+        self.issue_search: dict[str, list[int]] = {}
+        self.searches: list[str] = []
         self.statuses: dict[str, dict] = {}
         self.refused: dict[int, int] = {}  # pull request -> HTTP status of its merge call
         self.recomputing: dict[int, int] = {}  # pull request -> merge calls GitHub answers 405 first
@@ -57,9 +63,9 @@ class Forge:
         """Complete the newest run; its `CI success` check run on the train's tip ends the same way."""
         run = self.runs[-1]
         run.update(status="completed", conclusion=conclusion, jobs=[
-            {"name": "Frontend", "conclusion": "success", "runner_name": "runner-2"},
-            {"name": "Backend", "conclusion": conclusion, "runner_name": backend_runner},
-            {"name": "CI success", "conclusion": conclusion, "runner_name": "runner-2"},
+            {"id": 101, "name": "Frontend", "conclusion": "success", "runner_name": "runner-2"},
+            {"id": 102, "name": "Backend", "conclusion": conclusion, "runner_name": backend_runner},
+            {"id": 103, "name": "CI success", "conclusion": conclusion, "runner_name": "runner-2"},
         ])
         self.checks.setdefault(run["head_sha"], []).append(
             {"id": sum(len(r) for r in self.checks.values()) + 1, "status": "completed", "conclusion": conclusion})
@@ -105,11 +111,14 @@ class Forge:
 
     def __call__(self, *args: str) -> str:
         assert args[:2] == ("api", "--method"), args
-        method, path = args[2], unquote(args[3].removeprefix("repos/{owner}/{repo}").lstrip("/"))
+        method, endpoint = args[2:4]
+        path = "/search/issues" if endpoint == "search/issues" else unquote(
+            endpoint.removeprefix("repos/{owner}/{repo}").lstrip("/"))
         fields = dict(a.split("=", 1) for a in args[5::2])
         if method != "GET":
             self.writes.append((method, path))
-        return json.dumps(self._route(method, path, fields))
+        response = self._route(method, path, fields)
+        return response if isinstance(response, str) else json.dumps(response)
 
     def _route(self, method: str, path: str, fields: dict):
         parts = path.split("/")
@@ -159,10 +168,24 @@ class Forge:
             labels.add(fields["labels[]"]) if method == "POST" else labels.remove(parts[3])
             return []
         if parts[0] == "issues" and parts[2] == "comments":
+            if method == "GET":
+                return [{"body": body} for body in self.comments.get(int(parts[1]), [])]
             self.comments.setdefault(int(parts[1]), []).append(fields["body"])
             return {}
         if parts[:2] == ["actions", "runs"] and parts[3] == "jobs":
-            return {"jobs": self.runs[int(parts[2]) - 1]["jobs"]}
+            jobs = self.runs[int(parts[2]) - 1]["jobs"]
+            start = (int(fields["page"]) - 1) * 100
+            return {"jobs": jobs[start:start + 100], "total_count": len(jobs)}
+        if parts[:2] == ["actions", "jobs"] and parts[3] == "logs":
+            number = int(parts[2])
+            self.log_reads.append(number)
+            return self.job_logs.get(number, "")
+        if path == "/search/issues":
+            query = fields["q"]
+            self.searches.append(query)
+            numbers = self.issue_search.get(query, [])
+            start = (int(fields["page"]) - 1) * 100
+            return {"items": [{"number": n} for n in numbers[start:start + 100]], "total_count": len(numbers)}
         if path == "actions/workflows/ci.yml/runs":
             assert fields["event"] == "workflow_dispatch"
             if self.finishing:
@@ -179,6 +202,7 @@ class Forge:
             number = len(self.runs) + 1
             self.runs.append({"id": number, "head_branch": fields["ref"], "head_sha": self.git("rev-parse", fields["ref"]),
                               "status": "queued", "conclusion": None, "html_url": RUN_URL.format(number),
+                              "created_at": "2026-11-17T00:00:00Z",
                               "unlisted": self.unlisted_polls})
             return None
         raise AssertionError(f"unexpected call: {method} {path}")
@@ -355,6 +379,148 @@ class Train(RepoCase):
         self.assertIn(f"run with #3, #5 failed: {RUN_URL.format(1)}", self.forge.comments[5][0])
         self.assertEqual(self.files(self.trains()[0]), ["README", "three.txt"])
         self.assertEqual(len(self.forge.runs), 2)
+
+    def test_a_failed_run_comments_once_on_each_issue_naming_its_failing_tests(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"})
+        self.advance()
+        self.forge.finish("failure")
+        self.forge.job_logs[101] = "FAILED tests/test_successful_job.py::test_ignored\n"
+        fixture = Path(__file__).with_name("fixtures") / "train_pytest_failure.txt"
+        self.forge.job_logs[102] = fixture.read_text(encoding="utf-8")
+        self.forge.job_logs[103] = (
+            "2026-11-17T00:01:04.8734299Z FAILED tests/test_cart.py::test_coupon - AssertionError\n"
+            "2026-11-17T00:01:06.8759431Z \x1b[31mFAIL\x1b[0m web/cart.test.ts > cart > applies a coupon\n"
+            "2026-11-17T00:01:08.8776271Z   ✘  1 [chromium] › e2e/cart.spec.ts:15:3 › opens cart (5.0s)\n"
+        )
+        query = 'repo:example/app is:issue is:open in:title,body "{}"'
+        self.forge.issue_search = {
+            query.format("tests/test_cart.py::test_total"): [41, 42],
+            query.format("tests/test_cart.py"): [41],
+            query.format("web/cart.test.ts"): [42],
+            query.format("e2e/cart.spec.ts"): [43],
+        }
+
+        self.advance()
+
+        self.assertEqual(self.forge.log_reads, [102, 103])
+        self.assertEqual(self.forge.searches, [query.format(test_id) for test_id in (
+            "tests/test_cart.py::test_total", "tests/test_cart.py::test_coupon", "tests/test_cart.py",
+            "tests/test_stock.py::test_stock", "tests/test_stock.py", "web/cart.test.ts", "e2e/cart.spec.ts",
+        )])
+        self.assertEqual(self.forge.comments.keys(), {3, 5, 41, 42, 43})
+        for number, expected in {
+            41: ["tests/test_cart.py::test_total[discounted item]", "tests/test_cart.py::test_coupon"],
+            42: ["tests/test_cart.py::test_total[discounted item]", "web/cart.test.ts"],
+            43: ["e2e/cart.spec.ts"],
+        }.items():
+            with self.subTest(issue=number):
+                body, = self.forge.comments[number]
+                self.assertIn("#3, #5", body)
+                self.assertIn(RUN_URL.format(1), body)
+                for test_id in expected:
+                    self.assertEqual(body.count(test_id), 1)
+                self.assertNotIn("test_stock", body)
+                self.assertNotIn("test_empty_cart", body)
+
+    def test_unavailable_job_logs_do_not_stop_ejection_or_reporting_other_jobs(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.finish("failure")
+        self.forge.job_logs[103] = "FAILED tests/test_cart.py::test_coupon - AssertionError\n"
+        self.forge.issue_search['repo:example/app is:issue is:open in:title,body "tests/test_cart.py::test_coupon"'] = [41]
+        route = self.forge._route
+
+        def expired_log(method, path, fields):
+            if path == "actions/jobs/102/logs":
+                self.assertEqual(self.forge.pulls[3]["labels"], set())
+                raise ApiError("gh: log expired (HTTP 410)\nAdditional detail", 410)
+            return route(method, path, fields)
+
+        with mock.patch.object(self.forge, "_route", expired_log):
+            result = self.advance()
+
+        self.assertEqual(self.trains(), [])
+        self.assertEqual(self.forge.pulls[3]["labels"], set())
+        self.assertIn("failed with this pull request alone on the train", self.forge.comments[3][0])
+        self.assertIn("tests/test_cart.py::test_coupon", self.forge.comments[41][0])
+        self.assertIn("Could not read logs for job 102: gh: log expired (HTTP 410)", result.out.splitlines())
+        self.assertNotIn("Additional detail", result.out)
+
+    def test_an_issue_search_error_does_not_stop_the_train_or_other_searches(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.finish("failure")
+        self.forge.job_logs[102] = "FAIL web/cart.test.ts > cart\nFAIL web/stock.test.ts > stock\n"
+        self.forge.issue_search['repo:example/app is:issue is:open in:title,body "web/stock.test.ts"'] = [41]
+        route = self.forge._route
+
+        def unavailable_search(method, path, fields):
+            if path == "/search/issues" and '"web/cart.test.ts"' in fields["q"]:
+                raise ApiError("gh: search unavailable (HTTP 503)", 503)
+            return route(method, path, fields)
+
+        with mock.patch.object(self.forge, "_route", unavailable_search):
+            result = self.advance()
+
+        self.assertEqual(self.trains(), [])
+        self.assertIn("web/stock.test.ts", self.forge.comments[41][0])
+        self.assertIn("Could not search for web/cart.test.ts: gh: search unavailable (HTTP 503)", result.out.splitlines())
+
+    def test_resettling_the_run_does_not_repeat_the_issue_comment(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.finish("failure")
+        self.forge.job_logs[102] = "FAILED tests/test_cart.py::test_coupon - AssertionError\n"
+        self.forge.issue_search['repo:example/app is:issue is:open in:title,body "tests/test_cart.py::test_coupon"'] = [41]
+        route = self.forge._route
+
+        def refused_delete(method, path, fields):
+            if method == "DELETE" and path.startswith("git/refs/heads/train/"):
+                raise ApiError("gh: temporary failure (HTTP 503)", 503)
+            return route(method, path, fields)
+
+        with mock.patch.object(self.forge, "_route", refused_delete):
+            result = self.cli("train", "--workflow", "ci.yml", github=self.forge)
+        self.assertNotEqual(result.code, 0)
+        self.advance()
+
+        self.assertEqual(self.trains(), [])
+        body, = self.forge.comments[41]
+        self.assertIn("tests/test_cart.py::test_coupon", body)
+
+    def test_reporting_limits_failed_job_reads_and_issue_searches(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.finish("failure")
+        self.forge.runs[-1]["jobs"] = [
+            {"id": number, "name": "Check", "conclusion": "success" if number <= 200 else "failure",
+             "runner_name": "runner-1"}
+            for number in range(101, 212)
+        ]
+        self.forge.job_logs[201] = "\n".join(f"FAILED tests/test_cart_{i}.py::test_total" for i in range(1, 12))
+
+        self.advance()
+
+        self.assertEqual(self.forge.log_reads, [201, 202, 203, 204, 205, 206, 207, 208, 209, 210])
+        self.assertEqual(len(self.forge.searches), 20)
+        self.assertTrue(self.forge.searches[-1].endswith('"tests/test_cart_10.py"'))
+        self.assertEqual(self.forge.comments.keys(), {3})
+
+    def test_reporting_limits_distinct_ids_even_when_they_share_one_search(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.finish("failure")
+        self.forge.job_logs[102] = "\n".join(f"FAILED tests/test_cart.py::test_total[case-{i}]" for i in range(1, 22))
+        self.forge.issue_search['repo:example/app is:issue is:open in:title,body "tests/test_cart.py::test_total"'] = [41]
+
+        self.advance()
+
+        body, = self.forge.comments[41]
+        self.assertEqual(body.count("tests/test_cart.py::test_total["), 20)
+        self.assertIn("tests/test_cart.py::test_total[case-20]", body)
+        self.assertNotIn("tests/test_cart.py::test_total[case-21]", body)
+        self.assertEqual(len(self.forge.searches), 1)
 
     def test_the_member_that_fails_alone_leaves_the_queue_and_the_other_lands(self):
         self.pull(3, {"three.txt": "3\n"})

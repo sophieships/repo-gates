@@ -622,6 +622,43 @@ class VultureSkips(RepoCase):
         self.assertIn('app/b.py:6: invalid syntax at "print("hi")  # type: int"', result.err)
 
 
+# Parses its arguments as vulture 2.16 does (argparse, paths with nargs="*"), so a path after
+# an option is an error, and treats each name in a whitelist path as used.
+WHITELIST_VULTURE = r'''import argparse, sys
+parser = argparse.ArgumentParser(prog="vulture")
+parser.add_argument("paths", nargs="*")
+parser.add_argument("--min-confidence", type=int)
+parser.add_argument("--ignore-decorators")
+args = parser.parse_args()
+used = {line.strip().lstrip("_.") for path in args.paths if path.endswith("whitelist.py")
+        for line in open(path) if line.strip() and not line.startswith("#")}
+dead = [name for name in ("dead_a", "dead_b") if name not in used]
+for name in dead:
+    print(f"app/a.py:1: unused function '{name}' (60% confidence)")
+sys.exit(3 if dead else 0)
+'''
+
+
+class VultureWhitelist(RepoCase):
+    def test_names_in_the_whitelist_are_not_counted_when_decorators_are_ignored_too(self):
+        self.write(".repo-gates.toml", '[metrics]\nbaseline = "b.json"\n'
+                                       '[metrics.metric."dead"]\ntool = "vulture"\npaths = ["app"]\n'
+                                       'whitelist = "vulture_whitelist.py"\nignore_decorators = ["@app.get"]\n')
+        self.write("app/a.py", "def dead_a(): pass\ndef dead_b(): pass\n")
+        self.write("vulture_whitelist.py", "# read by the framework\n_.dead_b\n")
+        self.commit()
+        with tempfile.TemporaryDirectory() as site:
+            os.makedirs(os.path.join(site, "vulture"))
+            with open(os.path.join(site, "vulture", "__main__.py"), "w") as f:
+                f.write(WHITELIST_VULTURE)
+            with mock.patch.object(metrics, "PYTHON", (sys.executable,)), \
+                    mock.patch.dict(os.environ, {"PYTHONPATH": site}):
+                result = self.cli("metrics", "measure")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(json.loads(result.out)["metrics"], {"dead": 1})
+
+
 # Parses each file as vulture 2.14 does, reports a SyntaxError on stderr and skips the
 # file, and prints one finding per file it read.
 PARSING_VULTURE = r'''import ast, os, sys

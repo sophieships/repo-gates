@@ -391,6 +391,8 @@ class Train(RepoCase):
         self.forge.job_logs[103] = (
             "2026-11-17T00:01:04.8734299Z FAILED tests/test_cart.py::test_coupon - AssertionError\n"
             "2026-11-17T00:01:06.8759431Z \x1b[31mFAIL\x1b[0m web/cart.test.ts > cart > applies a coupon\n"
+            "2026-11-17T00:01:07.2453079Z \x1b[41m\x1b[1m FAIL \x1b[22m\x1b[49m \x1b[30m\x1b[45m dom \x1b[49m\x1b[39m "
+            "web/stock.test.ts\x1b[2m > \x1b[22mstock\x1b[2m > \x1b[22mcounts\n"
             "2026-11-17T00:01:08.8776271Z   ✘  1 [chromium] › e2e/cart.spec.ts:15:3 › opens cart (5.0s)\n"
         )
         query = 'repo:example/app is:issue is:open in:title,body "{}"'
@@ -398,6 +400,7 @@ class Train(RepoCase):
             query.format("tests/test_cart.py::test_total"): [41, 42],
             query.format("tests/test_cart.py"): [41],
             query.format("web/cart.test.ts"): [42],
+            query.format("web/stock.test.ts"): [44],
             query.format("e2e/cart.spec.ts"): [43],
         }
 
@@ -406,13 +409,15 @@ class Train(RepoCase):
         self.assertEqual(self.forge.log_reads, [102, 103])
         self.assertEqual(self.forge.searches, [query.format(test_id) for test_id in (
             "tests/test_cart.py::test_total", "tests/test_cart.py::test_coupon", "tests/test_cart.py",
-            "tests/test_stock.py::test_stock", "tests/test_stock.py", "web/cart.test.ts", "e2e/cart.spec.ts",
+            "tests/test_stock.py::test_stock", "tests/test_stock.py", "web/cart.test.ts", "web/stock.test.ts",
+            "e2e/cart.spec.ts",
         )])
-        self.assertEqual(self.forge.comments.keys(), {3, 5, 41, 42, 43})
+        self.assertEqual(self.forge.comments.keys(), {3, 5, 41, 42, 43, 44})
         for number, expected in {
             41: ["tests/test_cart.py::test_total[discounted item]", "tests/test_cart.py::test_coupon"],
             42: ["tests/test_cart.py::test_total[discounted item]", "web/cart.test.ts"],
             43: ["e2e/cart.spec.ts"],
+            44: ["web/stock.test.ts"],
         }.items():
             with self.subTest(issue=number):
                 body, = self.forge.comments[number]

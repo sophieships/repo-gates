@@ -75,6 +75,9 @@ def gh(*args: str) -> str:
     )
 
 
+ESCAPES_FLAG = "--allow-escape-sequences"
+
+
 class ApiError(GateError):
     """The REST API refused a call; status is the HTTP status gh reported, if any."""
 
@@ -92,7 +95,14 @@ def api(path: str, method: str = "GET", fields: dict[str, str] | None = None, *,
     for key, value in (fields or {}).items():
         args += ["-f", f"{key}={value}"]
     try:
-        out = gh(*args)
+        try:
+            out = gh(*args)
+        except GateError as exc:
+            # A current gh refuses to print a body holding terminal escape sequences, such as a
+            # job log, without this flag; gh 2.45 (Ubuntu 24.04) has no such flag and prints it.
+            if not raw or ESCAPES_FLAG not in str(exc):
+                raise
+            out = gh(*args, ESCAPES_FLAG)
     except GateError as exc:
         status = re.search(r"\(HTTP (\d{3})\)", str(exc))
         raise ApiError(str(exc), int(status.group(1)) if status else None) from exc

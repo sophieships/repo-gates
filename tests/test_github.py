@@ -59,6 +59,27 @@ class Retry(unittest.TestCase):
         self.assertEqual(len(gh.calls), 1)
         self.assertEqual(self.sleeps, [])
 
+    def test_a_raw_body_that_gh_refuses_for_escape_sequences_is_fetched_again_with_the_flag(self):
+        log = "2026-11-30T03:00:00.0000000Z \x1b[31mFAILED tests/test_a.py::test_b\x1b[0m\n"
+        gh = Gh((1, "", "the response contains terminal escape sequences; pass --allow-escape-sequences "
+                        "to output it anyway\n"), (0, log, ""))
+        self.assertEqual(self.call(gh, "actions/jobs/9/logs", raw=True), log)
+        self.assertEqual(gh.calls[1][-1], "--allow-escape-sequences")
+        self.assertNotIn("--allow-escape-sequences", gh.calls[0])
+
+    def test_a_gh_without_the_escape_refusal_returns_the_raw_body_from_one_call(self):
+        log = "\x1b[31mFAILED tests/test_a.py::test_b\x1b[0m\n"
+        gh = Gh((0, log, ""))
+        self.assertEqual(self.call(gh, "actions/jobs/9/logs", raw=True), log)
+        self.assertEqual(len(gh.calls), 1)
+
+    def test_a_json_call_is_not_repeated_on_the_escape_refusal(self):
+        gh = Gh((1, "", "the response contains terminal escape sequences; pass --allow-escape-sequences "
+                        "to output it anyway\n"))
+        with self.assertRaises(ApiError):
+            self.call(gh, "issues/3")
+        self.assertEqual(len(gh.calls), 1)
+
     def test_a_connection_lost_after_the_request_was_sent_is_not_repeated(self):
         gh = Gh((1, "", 'Put "https://api.github.com/x": read tcp 10.0.0.2:5000->140.82.112.6:443: '
                         "read: connection reset by peer\n"))

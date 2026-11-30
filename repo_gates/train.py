@@ -61,7 +61,7 @@ MAX_ISSUE_SEARCHES = 20
 LOG_TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\s+")
 LOG_COLOR = re.compile(r"\x1b\[[0-9;]*m")
 PYTEST_FAILURE = re.compile(r"FAILED\s+([^\s\[]+(?:\[.*?\])?)(?:\s+-\s+.*)?$")
-VITEST_FAILURE = re.compile(r"FAIL\s+(.+?)\s+>\s+")
+VITEST_FAILURE = re.compile(r"FAIL\s+(?:\S+\s+)??(\S+)\s+>\s+")  # skips a project label: FAIL  dom  src/a.test.ts > ...
 PLAYWRIGHT_FAILURE = re.compile(r"✘\s+(?:\d+\s+)?(?:\[[^\]]+\]\s+›\s+)?(.+?):\d+(?=[:\s]|$)")
 
 

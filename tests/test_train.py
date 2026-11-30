@@ -228,7 +228,7 @@ class Train(RepoCase):
         def sleep(_seconds):
             self.forge.sleeps += 1
 
-        with mock.patch("repo_gates.train.time.sleep", sleep):
+        with mock.patch("time.sleep", sleep):
             result = self.cli("train", "--workflow", "ci.yml", *extra, github=self.forge)
         self.assertEqual(result.code, 0, result.err)
         return result
@@ -562,6 +562,40 @@ class Train(RepoCase):
         self.assertIn("tests/test_cart.py::test_total[case-20]", body)
         self.assertNotIn("tests/test_cart.py::test_total[case-21]", body)
         self.assertEqual(len(self.forge.searches), 1)
+
+    def test_later_failed_jobs_are_read_after_the_issue_report_limit(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.finish("failure")
+        self.forge.runs[-1]["jobs"][0]["conclusion"] = "failure"
+        self.forge.job_logs[101] = (
+            "FAILED tests/test_cart.py::test_total[case-01]\n"
+            "FAILED tests/test_cart.py::test_total[case-02]\n"
+            "FAILED tests/test_cart.py::test_total[case-03]\n"
+            "FAILED tests/test_cart.py::test_total[case-04]\n"
+            "FAILED tests/test_cart.py::test_total[case-05]\n"
+            "FAILED tests/test_cart.py::test_total[case-06]\n"
+            "FAILED tests/test_cart.py::test_total[case-07]\n"
+            "FAILED tests/test_cart.py::test_total[case-08]\n"
+            "FAILED tests/test_cart.py::test_total[case-09]\n"
+            "FAILED tests/test_cart.py::test_total[case-10]\n"
+            "FAILED tests/test_cart.py::test_total[case-11]\n"
+            "FAILED tests/test_cart.py::test_total[case-12]\n"
+            "FAILED tests/test_cart.py::test_total[case-13]\n"
+            "FAILED tests/test_cart.py::test_total[case-14]\n"
+            "FAILED tests/test_cart.py::test_total[case-15]\n"
+            "FAILED tests/test_cart.py::test_total[case-16]\n"
+            "FAILED tests/test_cart.py::test_total[case-17]\n"
+            "FAILED tests/test_cart.py::test_total[case-18]\n"
+            "FAILED tests/test_cart.py::test_total[case-19]\n"
+            "FAILED tests/test_cart.py::test_total[case-20]\n"
+            "FAILED tests/test_cart.py::test_total[case-21]\n"
+        )
+        self.forge.job_logs[102] = "FAILED tests/test_stock.py::test_stock\n"
+
+        self.advance()
+
+        self.assertEqual(self.forge.log_reads, [101, 102, 103])
 
     def test_the_member_that_fails_alone_leaves_the_queue_and_the_other_lands(self):
         self.pull(3, {"three.txt": "3\n"}, labels=("queue", "queue-priority"))

@@ -6,6 +6,7 @@ conflict and "the tree that landed is the tree that was tested" compares git tre
 
 import json
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 from urllib.parse import unquote
@@ -24,6 +25,7 @@ class Forge:
         self.checks: dict[str, list[dict]] = {}
         self.runs: list[dict] = []
         self.dispatches: list[dict] = []
+        self.declared_inputs: set[str] | None = None
         self.comments: dict[int, list[str]] = {}
         self.job_logs: dict[int, str] = {}
         self.log_reads: list[int] = []
@@ -59,16 +61,19 @@ class Forge:
         pull = self.pulls[number]
         return pull["merged_head"] or self.git("rev-parse", pull["branch"])
 
-    def finish(self, conclusion: str, backend_runner: str | None = "runner-1") -> None:
-        """Complete the newest run; its `CI success` check run on the train's tip ends the same way."""
-        run = self.runs[-1]
+    def finish(self, conclusion: str, backend_runner: str | None = "runner-1", *, branch: str | None = None) -> None:
+        """Complete the newest run on the selected branch, or the newest run overall."""
+        run = next(run for run in reversed(self.runs) if branch is None or run["head_branch"] == branch)
+        check = "failure" if branch and conclusion == "cancelled" else conclusion
+        jobs = [("Frontend", "success", "runner-2"), ("Backend", conclusion, backend_runner),
+                ("CI success", check, "runner-2")]
         run.update(status="completed", conclusion=conclusion, jobs=[
-            {"id": 101, "name": "Frontend", "conclusion": "success", "runner_name": "runner-2"},
-            {"id": 102, "name": "Backend", "conclusion": conclusion, "runner_name": backend_runner},
-            {"id": 103, "name": "CI success", "conclusion": conclusion, "runner_name": "runner-2"},
+            {"id": 100 * run["id"] + index, "name": name, "conclusion": result, "status": "completed",
+             "runner_name": runner}
+            for index, (name, result, runner) in enumerate(jobs, 1)
         ])
         self.checks.setdefault(run["head_sha"], []).append(
-            {"id": sum(len(r) for r in self.checks.values()) + 1, "status": "completed", "conclusion": conclusion})
+            {"id": sum(len(r) for r in self.checks.values()) + 1, "status": "completed", "conclusion": check})
 
     def merge(self, base: str, head: str, message: str) -> str | None:
         """Merge head into the branch base without a checkout; None when base has it."""
@@ -132,6 +137,9 @@ class Forge:
         if path.startswith("git/ref/heads/"):
             return {"object": {"sha": self.git("rev-parse", path.removeprefix("git/ref/heads/"))}}
         if (method, path) == ("POST", "git/refs"):
+            if subprocess.run(["git", "show-ref", "--verify", "--quiet", fields["ref"]],
+                              cwd=self.repo, check=False).returncode == 0:
+                raise GateError("gh: Reference already exists (HTTP 422)")
             self.git("update-ref", fields["ref"], fields["sha"])
             return {}
         if method == "DELETE" and path.startswith("git/refs/heads/"):
@@ -173,7 +181,7 @@ class Forge:
             self.comments.setdefault(int(parts[1]), []).append(fields["body"])
             return {}
         if parts[:2] == ["actions", "runs"] and parts[3] == "jobs":
-            jobs = self.runs[int(parts[2]) - 1]["jobs"]
+            jobs = self.runs[int(parts[2]) - 1].get("jobs", [])
             start = (int(fields["page"]) - 1) * 100
             return {"jobs": jobs[start:start + 100], "total_count": len(jobs)}
         if parts[:2] == ["actions", "jobs"] and parts[3] == "logs":
@@ -199,6 +207,10 @@ class Forge:
             return {"workflow_runs": listed}
         if path == "actions/workflows/ci.yml/dispatches":
             self.dispatches.append(fields)
+            if self.declared_inputs is not None:
+                inputs = {key[7:-1] for key in fields if key.startswith("inputs[")}
+                if unexpected := inputs - self.declared_inputs:
+                    raise GateError(f"gh: Unexpected inputs provided: {json.dumps(sorted(unexpected))} (HTTP 422)")
             number = len(self.runs) + 1
             self.runs.append({"id": number, "head_branch": fields["ref"], "head_sha": self.git("rev-parse", fields["ref"]),
                               "status": "queued", "conclusion": None, "html_url": RUN_URL.format(number),
@@ -209,6 +221,8 @@ class Forge:
 
 
 class Train(RepoCase):
+    SEARCH = ("--targeted-input", "test_files")
+
     def setUp(self):
         super().setUp()
         self.forge = Forge(self.repo)
@@ -247,6 +261,37 @@ class Train(RepoCase):
 
     def run_branches(self) -> list[str]:
         return [run["head_branch"] for run in self.forge.runs]
+
+    def probe(self, number: int) -> str:
+        base = self.forge.runs[0]["head_branch"].removeprefix("train/")
+        return f"train/probe/{base}/{number}"
+
+    def finish_probe(self, number: int, conclusion: str, log: str = "", runner: str | None = "runner-1") -> None:
+        branch = self.probe(number)
+        self.forge.finish(conclusion, runner, branch=branch)
+        run = next(run for run in reversed(self.forge.runs) if run["head_branch"] == branch)
+        self.forge.job_logs[run["jobs"][1]["id"]] = log
+
+    def red_batch(self, *routing: str, **middle_pull) -> str:
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"}, **middle_pull)
+        self.pull(7, {"seven.txt": "7\n"})
+        self.advance(*self.SEARCH, *routing)
+        self.forge.finish("failure")
+        self.forge.job_logs[102] = self.fixture("train_pytest_failure.txt")
+        return self.sha("main")
+
+    def fixture(self, name: str) -> str:
+        return (Path(__file__).with_name("fixtures") / name).read_text(encoding="utf-8")
+
+    @contextmanager
+    def search_case(self):
+        case = Train()
+        case.setUp()
+        try:
+            yield case
+        finally:
+            case.tearDown()
 
     def test_ready_pull_requests_ride_one_train_with_one_full_run(self):
         self.pull(3, {"three.txt": "3\n"})
@@ -415,6 +460,494 @@ class Train(RepoCase):
         self.assertIn(f"run with #3, #5 failed: {RUN_URL.format(1)}", self.forge.comments[5][0])
         self.assertEqual(self.files(self.trains()[0]), ["README", "three.txt"])
         self.assertEqual(len(self.forge.runs), 2)
+        self.assertEqual(self.trains(), [f"train/{main}"])
+
+    def test_a_red_batch_whose_jobs_name_failing_tests_probes_each_member_alone(self):
+        base = self.red_batch()
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.trains(), [f"train/{base}", f"train/probe/{base}/3", f"train/probe/{base}/5",
+                                         f"train/probe/{base}/7"])
+        self.assertEqual(self.sha("main"), base)
+        self.assertEqual(self.forge.log_reads, [102, 103])
+        self.assertEqual(self.forge.dispatches, [
+            {"ref": f"train/{base}"},
+            {"ref": f"train/probe/{base}/3", "inputs[test_files]": '["tests/test_cart.py", "tests/test_stock.py"]'},
+            {"ref": f"train/probe/{base}/5", "inputs[test_files]": '["tests/test_cart.py", "tests/test_stock.py"]'},
+            {"ref": f"train/probe/{base}/7", "inputs[test_files]": '["tests/test_cart.py", "tests/test_stock.py"]'},
+        ])
+        for number, branch, file in ((3, f"train/probe/{base}/3", "three.txt"),
+                                     (5, f"train/probe/{base}/5", "five.txt"),
+                                     (7, f"train/probe/{base}/7", "seven.txt")):
+            with self.subTest(number=number):
+                self.assertEqual(self.files(branch), ["README", file])
+                self.assertEqual(self.sha(f"{branch}^1"), base)
+                self.assertEqual(self.sha(f"{branch}^2"), self.sha(f"pr-{number}"))
+                self.assertEqual(self.forge.git("log", "-1", "--format=%B", branch),
+                                 f"Probe pull request #{number} for the merge train\n\n"
+                                 'Run: 1\nTest files: ["tests/test_cart.py", "tests/test_stock.py"]')
+                self.assertEqual(self.forge.pulls[number]["labels"], {"queue"})
+                body, = self.forge.comments[number]
+                self.assertTrue(body.endswith("<!-- repo-gates: train run 1 -->"))
+
+    def test_failing_files_from_two_jobs_share_one_list(self):
+        base = self.red_batch()
+        self.forge.runs[0]["jobs"][0]["conclusion"] = "failure"
+        self.forge.job_logs[101] = self.fixture("train_vitest_failure.txt")
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.forge.dispatches[-1], {
+            "ref": f"train/probe/{base}/7",
+            "inputs[test_files]": '["src/cart/cart.test.tsx", "tests/test_cart.py", "tests/test_stock.py"]',
+        })
+
+    def test_the_member_whose_probe_fails_leaves_and_the_rest_land_after_one_full_run(self):
+        base = self.red_batch()
+        self.advance(*self.SEARCH)
+        self.finish_probe(5, "failure", self.fixture("train_probe_pytest_failure.txt"))
+        self.finish_probe(3, "success")
+        self.finish_probe(7, "success")
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.forge.pulls[5]["labels"], set())
+        self.assertIn(RUN_URL.format(3), self.forge.comments[5][-1])
+        self.assertIn(RUN_URL.format(1), self.forge.comments[5][-1])
+        self.assertTrue(self.forge.comments[5][-1].endswith("<!-- repo-gates: probe for train run 1 -->"))
+        self.assertEqual(self.forge.pulls[3]["labels"], {"queue", "queue-cleared"})
+        self.assertEqual(self.forge.pulls[7]["labels"], {"queue", "queue-cleared"})
+        self.assertEqual(self.trains(), [f"train/{base}"])
+        self.assertEqual(self.files(f"train/{base}"), ["README", "seven.txt", "three.txt"])
+        self.assertEqual(self.forge.dispatches[-1], {"ref": f"train/{base}"})
+        self.assertEqual(len(self.forge.dispatches), 5)
+        self.assertEqual(self.merged(), [])
+        tested = self.sha(f"train/{base}^{{tree}}")
+        self.forge.finish("success")
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.merged(), [3, 7])
+        self.assertEqual(self.sha("main^{tree}"), tested)
+        self.assertEqual(self.trains(), [])
+
+    def test_each_member_whose_probe_fails_leaves_the_queue(self):
+        for all_fail in (False, True):
+            with self.subTest(all_fail=all_fail), self.search_case() as case:
+                base = case.red_batch()
+                case.advance(*case.SEARCH)
+                if all_fail:
+                    case.pull(9, {"nine.txt": "9\n"})
+                log = case.fixture("train_probe_pytest_failure.txt")
+                case.finish_probe(3, "failure", log)
+                case.finish_probe(5, "failure" if all_fail else "success", log)
+                case.finish_probe(7, "failure", log)
+
+                case.advance(*case.SEARCH)
+
+                for number, url in ((3, RUN_URL.format(2)),
+                                    (7, RUN_URL.format(4))):
+                    self.assertEqual(case.forge.pulls[number]["labels"], set())
+                    self.assertIn(url, case.forge.comments[number][-1])
+                self.assertEqual(case.trains(), [f"train/{base}"])
+                if all_fail:
+                    self.assertEqual(case.forge.pulls[5]["labels"], set())
+                    self.assertIn(RUN_URL.format(3), case.forge.comments[5][-1])
+                    self.assertEqual(case.files(f"train/{base}"), ["README", "nine.txt"])
+                else:
+                    self.assertEqual(case.forge.pulls[5]["labels"], {"queue", "queue-cleared"})
+                    self.assertEqual(case.files(f"train/{base}"), ["README", "five.txt"])
+
+    def test_when_every_probe_passes_the_batch_runs_once_more_and_lands(self):
+        base = self.red_batch()
+        self.advance(*self.SEARCH)
+        for number in (3, 5, 7):
+            self.finish_probe(number, "success")
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.trains(), [f"train/{base}"])
+        self.assertEqual(self.files(f"train/{base}"), ["README", "five.txt", "seven.txt", "three.txt"])
+        self.assertEqual(self.forge.dispatches[-1], {"ref": f"train/{base}"})
+        self.forge.finish("success")
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.merged(), [3, 5, 7])
+        self.assertEqual(len(self.forge.runs), 5)
+
+    def test_when_the_cleared_batch_fails_again_each_member_rides_alone(self):
+        base = self.red_batch()
+        self.advance(*self.SEARCH)
+        for number in (3, 5, 7):
+            self.finish_probe(number, "success")
+        self.advance(*self.SEARCH)
+        self.forge.finish("failure")
+        self.forge.job_logs[502] = self.fixture("train_pytest_failure.txt")
+
+        self.advance(*self.SEARCH)
+
+        for number in (3, 5, 7):
+            self.assertEqual(self.forge.pulls[number]["labels"], {"queue", "queue-suspect"})
+        self.assertEqual(self.trains(), [f"train/{base}"])
+        self.assertEqual(self.files(f"train/{base}"), ["README", "three.txt"])
+        self.assertEqual(self.forge.dispatches[4:], [{"ref": f"train/{base}"}, {"ref": f"train/{base}"}])
+
+    def test_a_red_batch_whose_failures_are_not_all_named_rides_alone_as_before(self):
+        for problem in ("unnamed", "lint", "expired", "too many files", "too many jobs"):
+            with self.subTest(problem=problem), self.search_case() as case:
+                base = case.red_batch()
+                if problem == "unnamed":
+                    case.forge.job_logs[102] = "Backend tests did not start.\n"
+                elif problem == "lint":
+                    case.forge.runs[0]["jobs"][0]["conclusion"] = "failure"
+                    case.forge.job_logs[101] = "Lint failed.\n"
+                elif problem == "too many files":
+                    case.forge.job_logs[102] = "\n".join(f"FAILED tests/test_item_{i}.py::test_item" for i in range(21))
+                elif problem == "too many jobs":
+                    case.forge.runs[0]["jobs"].extend(
+                        {"id": i, "name": f"Tests {i}", "conclusion": "failure", "runner_name": "runner"}
+                        for i in range(104, 113))
+                    case.forge.job_logs.update({i: "FAILED tests/test_cart.py::test_total" for i in range(104, 113)})
+                route = case.forge._route
+
+                def expired_log(method, path, fields):
+                    if problem == "expired" and path == "actions/jobs/102/logs":
+                        raise ApiError("gh: log expired (HTTP 410)", 410)
+                    return route(method, path, fields)
+
+                with mock.patch.object(case.forge, "_route", expired_log):
+                    case.advance(*case.SEARCH)
+
+                for number in (3, 5, 7):
+                    self.assertEqual(case.forge.pulls[number]["labels"], {"queue", "queue-suspect"})
+                self.assertEqual(case.trains(), [f"train/{base}"])
+                self.assertEqual(case.files(f"train/{base}"), ["README", "three.txt"])
+                self.assertEqual(case.forge.dispatches, [{"ref": f"train/{base}"}, {"ref": f"train/{base}"}])
+
+    def test_a_workflow_that_refuses_the_input_sends_each_member_to_a_solo_ride(self):
+        base = self.red_batch()
+        self.forge.declared_inputs = {"use_hosted"}
+
+        self.advance(*self.SEARCH)
+
+        for number in (3, 5, 7):
+            self.assertEqual(self.forge.pulls[number]["labels"], {"queue", "queue-suspect"})
+            self.assertIn('Unexpected inputs provided: ["test_files"]', self.forge.comments[number][-1])
+            self.assertTrue(self.forge.comments[number][-1].endswith("<!-- repo-gates: probe for train run 1 -->"))
+        self.assertEqual(self.trains(), [f"train/{base}"])
+        self.assertEqual(self.files(f"train/{base}"), ["README", "three.txt"])
+        self.assertEqual(self.run_branches(), [f"train/{base}", f"train/{base}"])
+
+    def test_a_probe_that_got_no_runner_or_was_cancelled_runs_once_more_then_rides_alone(self):
+        for conclusion, runner in (("cancelled", "runner-1"), ("failure", None)):
+            with self.subTest(conclusion=conclusion), self.search_case() as case:
+                base = case.red_batch()
+                case.advance(*case.SEARCH)
+                case.finish_probe(3, "success")
+                case.finish_probe(5, conclusion, runner=runner)
+                case.finish_probe(7, "success")
+                case.forge.unlisted_polls = 2
+
+                case.advance(*case.SEARCH)
+
+                self.assertEqual(case.forge.sleeps, 2)
+                self.assertEqual(case.forge.pulls[5]["labels"], {"queue"})
+                self.assertEqual(len(case.forge.comments[5]), 1)
+                self.assertEqual(case.forge.dispatches[-1], {
+                    "ref": f"train/probe/{base}/5", "inputs[test_files]": '["tests/test_cart.py", "tests/test_stock.py"]',
+                })
+                self.assertEqual(case.forge.runs[2]["head_sha"], case.forge.runs[4]["head_sha"])
+                case.finish_probe(5, conclusion, runner=runner)
+
+                case.advance(*case.SEARCH)
+
+                self.assertEqual(case.forge.pulls[5]["labels"], {"queue", "queue-suspect"})
+                self.assertEqual(len(case.forge.comments[5]), 2)
+                self.assertIn(RUN_URL.format(3), case.forge.comments[5][-1])
+                self.assertIn(RUN_URL.format(5), case.forge.comments[5][-1])
+                self.assertEqual(case.forge.pulls[3]["labels"], {"queue", "queue-cleared"})
+                self.assertEqual(case.forge.pulls[7]["labels"], {"queue", "queue-cleared"})
+                self.assertEqual(case.files(f"train/{base}"), ["README", "seven.txt", "three.txt"])
+                self.assertEqual(case.run_branches(), [
+                    f"train/{base}", f"train/probe/{base}/3", f"train/probe/{base}/5", f"train/probe/{base}/7",
+                    f"train/probe/{base}/5", f"train/{base}",
+                ])
+
+    def test_a_probe_that_fails_outside_its_files_sends_the_member_to_a_solo_ride(self):
+        for log in ("The database never became ready.\n",
+                    "FAILED tests/test_checkout.py::test_order\n",
+                    "[gw0] [100%] FAILED tests/test_cart.py::test_total\n"):
+            with self.subTest(log=log), self.search_case() as case:
+                case.red_batch()
+                case.advance(*case.SEARCH)
+                case.finish_probe(3, "success")
+                case.finish_probe(5, "failure", log)
+                case.finish_probe(7, "success")
+
+                case.advance(*case.SEARCH)
+
+                self.assertEqual(case.forge.pulls[5]["labels"], {"queue", "queue-suspect"})
+                self.assertIn("did not establish a failure in a named file", case.forge.comments[5][-1])
+                self.assertTrue(case.forge.comments[5][-1].endswith("<!-- repo-gates: probe for train run 1 -->"))
+
+    def test_a_call_during_the_search_writes_nothing_and_assembles_no_train(self):
+        base = self.red_batch()
+        self.advance(*self.SEARCH)
+        self.pull(9, {"nine.txt": "9\n"}, labels=("queue-priority",))
+        writes, reads = list(self.forge.writes), list(self.forge.log_reads)
+
+        result = self.advance(*self.SEARCH)
+
+        self.assertEqual(self.forge.writes, writes)
+        self.assertEqual(self.forge.log_reads, reads)
+        self.assertEqual(self.trains(), [f"train/{base}", f"train/probe/{base}/3", f"train/probe/{base}/5",
+                                         f"train/probe/{base}/7"])
+        self.assertIn(f"Probe train/probe/{base}/3: pending; {RUN_URL.format(2)} is queued.",
+                      result.out)
+        self.assertIn(f"Probe train/probe/{base}/5: pending; {RUN_URL.format(3)} is queued.",
+                      result.out)
+        self.assertIn(f"Probe train/probe/{base}/7: pending; {RUN_URL.format(4)} is queued.",
+                      result.out)
+
+    def test_main_moving_during_the_search_keeps_the_verdicts_and_the_cleared_ride_on_the_new_main(self):
+        base = self.red_batch()
+        self.advance(*self.SEARCH)
+        self.branch("main", {"direct.txt": "direct\n"})
+        new_base = self.sha("main")
+        self.finish_probe(3, "success")
+        self.finish_probe(5, "failure", self.fixture("train_probe_pytest_failure.txt"))
+        self.finish_probe(7, "success")
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.forge.pulls[5]["labels"], set())
+        self.assertEqual(self.trains(), [f"train/{new_base}"])
+        self.assertEqual(self.files(f"train/{new_base}"), ["README", "direct.txt", "seven.txt", "three.txt"])
+        self.assertEqual(self.run_branches(), [
+            f"train/{base}", f"train/probe/{base}/3", f"train/probe/{base}/5", f"train/probe/{base}/7",
+            f"train/{new_base}",
+        ])
+
+    def test_a_member_pushed_during_the_search_gets_no_verdict_and_rides_later(self):
+        base = self.red_batch()
+        self.advance(*self.SEARCH)
+        self.branch("pr-5", {"five.txt": "new head\n"}, start="pr-5")
+        self.forge.check(5, "success")
+        self.finish_probe(3, "success")
+        self.finish_probe(5, "failure", self.fixture("train_probe_pytest_failure.txt"))
+        self.finish_probe(7, "success")
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.forge.pulls[5]["labels"], {"queue"})
+        body, = self.forge.comments[5]
+        self.assertTrue(body.endswith("<!-- repo-gates: train run 1 -->"))
+        self.assertEqual(self.trains(), [f"train/{base}"])
+        self.assertEqual(self.files(f"train/{base}"), ["README", "seven.txt", "three.txt"])
+        self.forge.finish("success")
+
+        self.advance(*self.SEARCH)
+
+        new_base = self.sha("main")
+        self.assertEqual(self.merged(), [3, 7])
+        self.assertEqual(self.trains(), [f"train/{new_base}"])
+        self.assertEqual(self.forge.dispatches[-1], {"ref": f"train/{new_base}"})
+        self.assertEqual(self.forge.git("show", f"train/{new_base}:five.txt"), "new head")
+
+    def test_a_call_that_died_while_making_probes_is_finished_by_the_next(self):
+        base = self.red_batch()
+        self.forge.issue_search['repo:example/app is:issue is:open in:title,body "tests/test_cart.py"'] = [41]
+        route = self.forge._route
+
+        def refused_merge(method, path, fields):
+            if (method, path) == ("POST", "merges") and fields["base"] == f"train/probe/{base}/5":
+                raise ApiError("gh: temporary failure (HTTP 503)", 503)
+            return route(method, path, fields)
+
+        with mock.patch.object(self.forge, "_route", refused_merge):
+            result = self.cli("train", "--workflow", "ci.yml", *self.SEARCH, github=self.forge)
+        self.assertNotEqual(result.code, 0)
+        self.assertEqual(self.sha(f"train/probe/{base}/5"), base)
+        self.assertEqual(self.trains(), [f"train/{base}", f"train/probe/{base}/3", f"train/probe/{base}/5"])
+        self.forge.job_logs.clear()
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.run_branches(), [
+            f"train/{base}", f"train/probe/{base}/3", f"train/probe/{base}/5", f"train/probe/{base}/7",
+        ])
+        self.assertEqual(self.forge.dispatches[-1], {
+            "ref": f"train/probe/{base}/7", "inputs[test_files]": '["tests/test_cart.py", "tests/test_stock.py"]',
+        })
+        self.assertEqual(self.files(f"train/probe/{base}/5"), ["README", "five.txt"])
+        for number in (3, 5, 7, 41):
+            body, = self.forge.comments[number]
+            self.assertTrue(body.endswith("<!-- repo-gates: train run 1 -->"))
+
+    def test_a_start_comment_preserves_the_search_before_the_first_probe_ref_exists(self):
+        base = self.red_batch()
+        route = self.forge._route
+
+        def refused_create(method, path, fields):
+            if (method, path) == ("POST", "git/refs") and fields["ref"] == f"refs/heads/train/probe/{base}/3":
+                raise ApiError("gh: temporary failure (HTTP 503)", 503)
+            return route(method, path, fields)
+
+        with mock.patch.object(self.forge, "_route", refused_create):
+            result = self.cli("train", "--workflow", "ci.yml", *self.SEARCH, github=self.forge)
+        self.assertNotEqual(result.code, 0)
+        self.assertEqual(self.trains(), [f"train/{base}"])
+        self.forge.merge_pull(5)
+        self.forge.merge_pull(7)
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.trains(), [f"train/{base}", f"train/probe/{base}/3"])
+        self.assertEqual(self.forge.dispatches[-1], {
+            "ref": f"train/probe/{base}/3", "inputs[test_files]": '["tests/test_cart.py", "tests/test_stock.py"]',
+        })
+        body, = self.forge.comments[3]
+        self.assertTrue(body.endswith("<!-- repo-gates: train run 1 -->"))
+        self.assertEqual(self.forge.pulls[3]["labels"], {"queue"})
+        self.assertNotIn(5, self.forge.comments)
+        self.assertNotIn(7, self.forge.comments)
+
+    def test_a_probe_from_an_earlier_run_is_replaced_before_it_can_decide_a_member(self):
+        base = self.red_batch()
+        self.forge.git("branch", f"train/probe/{base}/3", base)
+        stale = self.forge.merge(f"train/probe/{base}/3", self.sha("pr-7"),
+                                 'Probe pull request #3 for the merge train\n\n'
+                                 'Run: 99\nTest files: ["tests/test_other.py"]')
+
+        self.advance(*self.SEARCH)
+
+        self.assertNotEqual(self.sha(f"train/probe/{base}/3"), stale)
+        self.assertEqual(self.files(f"train/probe/{base}/3"), ["README", "three.txt"])
+        self.assertEqual(self.forge.dispatches[1], {
+            "ref": f"train/probe/{base}/3", "inputs[test_files]": '["tests/test_cart.py", "tests/test_stock.py"]',
+        })
+
+    def test_a_call_that_died_after_labeling_a_member_finishes_the_verdict_comment(self):
+        self.red_batch()
+        self.advance(*self.SEARCH)
+        self.finish_probe(3, "success")
+        route = self.forge._route
+
+        def refused_comment(method, path, fields):
+            if (method, path) == ("POST", "issues/3/comments"):
+                raise ApiError("gh: temporary failure (HTTP 503)", 503)
+            return route(method, path, fields)
+
+        with mock.patch.object(self.forge, "_route", refused_comment):
+            result = self.cli("train", "--workflow", "ci.yml", *self.SEARCH, github=self.forge)
+        self.assertNotEqual(result.code, 0)
+        self.assertEqual(self.forge.pulls[3]["labels"], {"queue", "queue-cleared"})
+        self.assertEqual(len(self.forge.comments[3]), 1)
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.forge.writes.count(("POST", "issues/3/labels")), 1)
+        self.assertEqual(len(self.forge.comments[3]), 2)
+        self.assertTrue(self.forge.comments[3][-1].endswith("<!-- repo-gates: probe for train run 1 -->"))
+
+    def test_a_call_that_died_after_the_verdicts_is_finished_by_the_next(self):
+        for target in ("train", "probe"):
+            with self.subTest(target=target), self.search_case() as case:
+                base = case.red_batch()
+                case.advance(*case.SEARCH)
+                for number in (3, 5, 7):
+                    case.finish_probe(number, "success")
+                route = case.forge._route
+                refused = f"git/refs/heads/train/{base}" if target == "train" else f"git/refs/heads/train/probe/{base}/5"
+
+                def refused_delete(method, path, fields):
+                    if (method, path) == ("DELETE", refused):
+                        raise ApiError("gh: temporary failure (HTTP 503)", 503)
+                    return route(method, path, fields)
+
+                with mock.patch.object(case.forge, "_route", refused_delete):
+                    result = case.cli("train", "--workflow", "ci.yml", *case.SEARCH, github=case.forge)
+                self.assertNotEqual(result.code, 0)
+                verdict_writes = [write for write in case.forge.writes if write[1].startswith("issues/")]
+
+                case.advance(*case.SEARCH)
+
+                self.assertEqual([write for write in case.forge.writes if write[1].startswith("issues/")],
+                                 verdict_writes)
+                for number in (3, 5, 7):
+                    self.assertEqual(case.forge.pulls[number]["labels"], {"queue", "queue-cleared"})
+                    self.assertEqual(len(case.forge.comments[number]), 2)
+                    self.assertTrue(case.forge.comments[number][-1].endswith("<!-- repo-gates: probe for train run 1 -->"))
+                self.assertEqual(case.trains(), [f"train/{base}"])
+                self.assertEqual(case.files(f"train/{base}"), ["README", "five.txt", "seven.txt", "three.txt"])
+                self.assertEqual(case.forge.dispatches[-1], {"ref": f"train/{base}"})
+
+    def test_a_member_ejected_and_queued_again_during_the_search_is_not_judged_again(self):
+        base = self.red_batch()
+        self.advance(*self.SEARCH)
+        self.finish_probe(5, "failure", self.fixture("train_probe_pytest_failure.txt"))
+        self.advance(*self.SEARCH)
+        self.assertEqual(self.forge.pulls[5]["labels"], set())
+        self.forge.pulls[5]["labels"].add("queue")
+        self.finish_probe(3, "success")
+        self.finish_probe(7, "success")
+
+        self.advance(*self.SEARCH)
+
+        self.assertEqual(self.forge.pulls[5]["labels"], {"queue"})
+        self.assertEqual(len(self.forge.comments[5]), 2)
+        self.assertTrue(self.forge.comments[5][-1].endswith("<!-- repo-gates: probe for train run 1 -->"))
+        self.assertEqual(self.trains(), [f"train/{base}"])
+        self.assertEqual(self.files(f"train/{base}"), ["README", "seven.txt", "three.txt"])
+        self.forge.finish("success")
+
+        self.advance(*self.SEARCH)
+
+        new_base = self.sha("main")
+        self.assertEqual(self.files(f"train/{new_base}"), ["README", "five.txt", "seven.txt", "three.txt"])
+        self.assertEqual(self.forge.dispatches[-1], {"ref": f"train/{new_base}"})
+
+    def test_probe_dispatches_route_a_listed_author_to_hosted_runners(self):
+        routing = ("--hosted-authors", "listed-author", "--hosted-input", "use_hosted")
+        base = self.red_batch(*routing, author="listed-author")
+
+        self.advance(*self.SEARCH, *routing)
+
+        self.assertEqual(self.forge.dispatches, [
+            {"ref": f"train/{base}", "inputs[use_hosted]": "true"},
+            {"ref": f"train/probe/{base}/3", "inputs[use_hosted]": "false",
+             "inputs[test_files]": '["tests/test_cart.py", "tests/test_stock.py"]'},
+            {"ref": f"train/probe/{base}/5", "inputs[use_hosted]": "true",
+             "inputs[test_files]": '["tests/test_cart.py", "tests/test_stock.py"]'},
+            {"ref": f"train/probe/{base}/7", "inputs[use_hosted]": "false",
+             "inputs[test_files]": '["tests/test_cart.py", "tests/test_stock.py"]'},
+        ])
+
+    def test_a_dry_run_describes_the_search_and_changes_nothing(self):
+        base = self.red_batch()
+        self.advance(*self.SEARCH)
+        self.finish_probe(5, "success")
+        self.forge.runs[2].update(status="in_progress", conclusion=None)
+        self.advance(*self.SEARCH)
+        self.assertEqual(self.forge.pulls[5]["labels"], {"queue", "queue-cleared"})
+        writes = list(self.forge.writes)
+
+        result = self.advance(*self.SEARCH, "--dry-run")
+
+        self.assertEqual(self.forge.writes, writes)
+        self.assertIn(f"Probe train/probe/{base}/3: run {RUN_URL.format(2)} queued.", result.out)
+        self.assertIn(f"Probe train/probe/{base}/5: run {RUN_URL.format(3)} in_progress.",
+                      result.out)
+        self.assertIn(f"Probe train/probe/{base}/7: run {RUN_URL.format(4)} queued.", result.out)
+
+    def test_the_targeted_and_hosted_inputs_must_have_different_names(self):
+        result = self.cli("train", "--workflow", "ci.yml", "--hosted-input", "test_files", *self.SEARCH,
+                          github=self.forge)
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("--targeted-input and --hosted-input must name different inputs", result.err)
+        self.assertEqual(self.forge.writes, [])
 
     def test_a_failed_run_comments_once_on_each_issue_naming_its_failing_tests(self):
         self.pull(3, {"three.txt": "3\n"})

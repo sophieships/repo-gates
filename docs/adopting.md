@@ -476,8 +476,9 @@ that full run in front of the merge and shares it between the queued pull reques
 repo whose pull-request check already runs the whole suite gains nothing: the train
 would run it a second time.
 
-1. The CI workflow needs `workflow_dispatch:` under `on:`, and a dispatched run must
-   run every lane. Its last job starts the train when the run is a train's, because
+1. The CI workflow needs `workflow_dispatch:` under `on:`, and a full dispatched
+   run must run every lane. Its last job starts the train on train and probe
+   branches, because
    GitHub starts no `workflow_run` for a run the workflow's token dispatched:
 
    ```yaml
@@ -496,7 +497,25 @@ would run it a second time.
            DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
          run: gh workflow run merge-train.yml --ref "$DEFAULT_BRANCH"
    ```
-2. Create the labels `queue`, `queue-priority`, and `queue-suspect`.
+   To enable targeted runs, declare a string input under `on:` with an empty default.
+
+   ```yaml
+   workflow_dispatch:
+     inputs:
+       test_files:
+         type: string
+         default: ''
+   ```
+
+   When the input is non-empty, parse it as a JSON array of test file paths. In
+   each lane, run the paths that exist under its working directory and match its
+   test suffix. Skip lanes with no matching files and lanes such as lint, build,
+   and audits that run no named tests. Keep the required check and the last job
+   above, even when every lane skips. The check passes if every lane that ran
+   passed. Print failures as pytest `FAILED`, Vitest `FAIL`, or Playwright `✘`.
+   A probe that fails only outside the input's files is undecided.
+2. Create the labels `queue`, `queue-priority`, and `queue-suspect`. For targeted
+   runs, also create `queue-cleared`.
 3. Add `.github/workflows/merge-train.yml`:
 
    ```yaml
@@ -534,6 +553,7 @@ would run it a second time.
          - uses: sophieships/repo-gates/train@<sha>
            with:
              workflow: ci.yml
+             targeted-input: test_files # omit if the CI workflow does not support targeted runs
              wait: ${{ github.event_name == 'workflow_dispatch' && '120' || '0' }}
    ```
 
@@ -543,9 +563,9 @@ would run it a second time.
    the train to remove queue labels and to comment on open issues that name failing tests.
 4. Tell agents, in the repo's AGENTS.md, to add `queue` where they used to set
    auto-merge, and that a pull request the train removed has a comment saying why.
-5. A workflow that reruns failed CI jobs skips the `train/` branches: the train reads
-   a run's first result, and it already rebuilds a train whose failed jobs no runner
-   picked up.
+5. A workflow that reruns failed CI jobs skips the `train/` branches. The train
+   rebuilds a batch whose failed jobs got no runner and handles probe retries
+   itself.
 6. A check that asks "did CI pass on this commit of the default branch" (a publish
    script, a deploy gate) also accepts the `merge train` commit status: the commits
    the train lands have that status and no run of their own.

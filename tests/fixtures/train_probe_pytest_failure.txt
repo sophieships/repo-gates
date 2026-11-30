@@ -1,0 +1,10 @@
+2026-11-17T00:03:00.0123100Z === Backend tests ===
+2026-11-17T00:03:00.9842120Z ============================= test session starts ==============================
+2026-11-17T00:03:01.2349530Z created: 2/2 workers
+2026-11-17T00:03:01.2451830Z 2 workers [2 items]
+2026-11-17T00:03:01.4255140Z scheduling tests via LoadScheduling
+2026-11-17T00:03:01.6936070Z [gw1] [ 50%] PASSED tests/test_stock.py::test_stock
+2026-11-17T00:03:02.0182430Z [gw0] [100%] FAILED tests/test_cart.py::test_total[discounted item]
+2026-11-17T00:03:02.0214570Z =========================== short test summary info ============================
+2026-11-17T00:03:02.0218950Z FAILED tests/test_cart.py::test_total[discounted item] - assert 20 == 15
+2026-11-17T00:03:02.0231460Z ========================= 1 failed, 1 passed in 1.04s ==========================

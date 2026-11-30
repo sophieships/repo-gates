@@ -1,0 +1,1 @@
+2026-11-17T00:01:07.2453079Z [41m[1m FAIL [22m[49m [30m[45m dom [49m[39m src/cart/cart.test.tsx[2m > [22mcart[2m > [22mapplies a coupon

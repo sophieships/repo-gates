@@ -13,6 +13,7 @@ from .gitio import GateError
 
 PREFIX = "train/"
 SUSPECT = "queue-suspect"
+CLEARED = "queue-cleared"
 DEFAULT_PRIORITY_LABEL = "queue-priority"
 STATUS = "merge train"  # commit status on the default branch's head after a landing
 MERGE_MESSAGE = "Merge pull request #{number} into the merge train"
@@ -32,6 +33,7 @@ class Settings:
     hosted_authors: tuple[str, ...] = ()
     hosted_input: str = ""
     priority_label: str = DEFAULT_PRIORITY_LABEL
+    targeted_input: str = ""
 
     @property
     def queue_labels(self) -> tuple[str, str]:
@@ -113,10 +115,14 @@ def unlabel(pull: dict, *names: str) -> None:
             api(f"issues/{pull['number']}/labels/{quote(name, safe='')}", "DELETE")
 
 
-def eject(pull: dict, settings: Settings, why: str) -> None:
-    unlabel(pull, *settings.queue_labels, SUSPECT)
+def eject(pull: dict, settings: Settings, why: str, *, marker: str = "") -> None:
+    if settings.targeted_input:
+        unlabel(pull, SUSPECT, CLEARED, *settings.queue_labels)
+    else:
+        unlabel(pull, *settings.queue_labels, SUSPECT)
+    suffix = f"\n\n{marker}" if marker else ""
     comment(pull["number"], f"The merge train removed this pull request from the queue: {why}\n\n"
-                            f"Add the `{settings.label}` label again when that is resolved.")
+                            f"Add the `{settings.label}` label again when that is resolved.{suffix}")
     print(f"#{pull['number']} removed from the queue: {why}")
 
 
@@ -155,14 +161,24 @@ def queued(settings: Settings, default: str) -> list[tuple[dict, str]]:
     return found
 
 
-def run_of(settings: Settings, branch: str, tip: str) -> dict | None:
+def runs_of(settings: Settings, branch: str, tip: str) -> list[dict]:
     runs = api(f"actions/workflows/{quote(settings.workflow, safe='')}/runs",
                fields={"branch": branch, "event": "workflow_dispatch", "per_page": "20"})["workflow_runs"]
-    return max((run for run in runs if run["head_sha"] == tip), key=lambda run: run["id"], default=None)
+    return sorted((run for run in runs if run["head_sha"] == tip), key=lambda run: run["id"], reverse=True)
+
+
+def run_of(settings: Settings, branch: str, tip: str) -> dict | None:
+    return next(iter(runs_of(settings, branch, tip)), None)
 
 
 def run_jobs(run_id: int, page: int = 1) -> dict:
     return api(f"actions/runs/{run_id}/jobs", fields={"filter": "latest", "per_page": "100", "page": str(page)})
+
+
+def all_jobs(run_id: int, first_page: dict) -> Iterable[dict]:
+    yield from first_page["jobs"]
+    for page in range(2, (first_page["total_count"] + 99) // 100 + 1):
+        yield from run_jobs(run_id, page)["jobs"]
 
 
 def no_runner(settings: Settings, jobs: list[dict]) -> bool:
@@ -174,10 +190,11 @@ def no_runner(settings: Settings, jobs: list[dict]) -> bool:
 
 
 def dispatch(settings: Settings, branch: str, tip: str | None = None, *,
-             pulls: Iterable[dict] | None = None) -> None:
-    """Start the workflow on branch. With tip, wait until the run is listed, so the next
-    call finds it and does not start a second one."""
-    fields = {"ref": branch}
+             pulls: Iterable[dict] | None = None, inputs: dict[str, str] | None = None,
+             after_id: int = 0) -> dict | None:
+    """Start the workflow on branch. With tip, wait for a run at that tip newer than
+    after_id, so the next call can find it."""
+    fields = {"ref": branch, **{f"inputs[{name}]": value for name, value in (inputs or {}).items()}}
     if settings.hosted_authors and settings.hosted_input:
         if pulls is None and tip is not None:
             pulls = (get_pull(member.number) for member in members(branch, tip))
@@ -186,9 +203,11 @@ def dispatch(settings: Settings, branch: str, tip: str | None = None, *,
             fields[f"inputs[{settings.hosted_input}]"] = "true" if hosted else "false"
     api(f"actions/workflows/{quote(settings.workflow, safe='')}/dispatches", "POST", fields)
     for _ in range(RUN_POLLS if tip else 0):
-        if run_of(settings, branch, tip):
-            return
+        run = run_of(settings, branch, tip)
+        if run and run["id"] > after_id:
+            return run
         time.sleep(RUN_POLL_SECONDS)
+    return None
 
 
 def members(branch: str, tip: str) -> list[Member]:
@@ -212,8 +231,11 @@ def members(branch: str, tip: str) -> list[Member]:
 
 
 def merge_into_train(branch: str, head: str, number: int) -> dict | None:
-    return api("merges", "POST", {"base": branch, "head": head,
-                                  "commit_message": MERGE_MESSAGE.format(number=number)})
+    return merge_into_branch(branch, head, MERGE_MESSAGE.format(number=number))
+
+
+def merge_into_branch(branch: str, head: str, message: str) -> dict | None:
+    return api("merges", "POST", {"base": branch, "head": head, "commit_message": message})
 
 
 def merge_pull(member: Member) -> None:

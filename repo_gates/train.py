@@ -13,8 +13,9 @@ step is finished by the next one:
 
 - No branch `train/<sha>`: assemble. Take the open, non-draft pull requests from the
   repository's own branches into the default branch that carry either queue label and
-  whose check passed on their head. Ready suspects ride alone. Otherwise priority pull
-  requests come first, with both groups in number order, up to --max-batch. Create
+  whose check passed on their head. Cleared members ride together first, then ready
+  suspects ride alone. Otherwise priority pull requests come first, with both groups
+  in number order, up to --max-batch. Create
   `train/<default branch sha>` and merge each head into it with the Merges API.
   Dispatch the workflow on the branch (workflow_dispatch) and exit.
 - The branch exists and its run is queued or in progress: exit.
@@ -25,9 +26,11 @@ step is finished by the next one:
   head gets a `merge train` commit status that links the run.
 - The run did not succeed but its check passed on the train's tip (a job after the
   check failed, such as the one that calls the train again): land as above.
-- The run failed: a train of one loses its queue labels and gets a comment. A larger train
-  gets `queue-suspect` on every member, and suspects then ride one per train, so the
-  pull request that fails alone is the one removed. The train also comments on open
+- The run failed: a train of one loses its queue labels and gets a comment. With
+  --targeted-input, an eligible batch that names its failing tests holds the slot while
+  its members are probed separately on the original base. Passing probes clear members
+  for another full run, failing probes eject them, and undecided members ride alone.
+  Other red batches send each member to a solo ride. The train also comments on open
   issues that name the failing tests.
 - The run was cancelled or failed only in jobs no runner picked up, the default branch
   moved, or a member changed: delete the branch and assemble again.
@@ -41,9 +44,8 @@ from __future__ import annotations
 
 import time
 
-from . import train_common as common
+from . import train_common as common, train_search as search
 from .github import ApiError
-from .train_failures import report_failed_tests
 
 
 def _assemble(settings: common.Settings, default: str) -> bool:
@@ -54,9 +56,10 @@ def _assemble(settings: common.Settings, default: str) -> bool:
         if why:
             print(f"#{pull['number']} waits: {why}")
     ready = [pull for pull, why in queued if not why]
+    cleared = [pull for pull in ready if settings.targeted_input and common.CLEARED in common.labels(pull)]
     suspects = [pull for pull in ready if common.SUSPECT in common.labels(pull)]
     ready.sort(key=lambda pull: settings.priority_label not in common.labels(pull))
-    batch = suspects[:1] or ready[:settings.max_batch]
+    batch = cleared[:settings.max_batch] or suspects[:1] or ready[:settings.max_batch]
     if not batch:
         print("No queued pull request is ready; nothing to assemble.")
         return False
@@ -131,24 +134,8 @@ def _land(settings: common.Settings, default: str, members: list[common.Member],
     print(f"Landed {common.numbers(members)} on {default}: the tree run {run['html_url']} tested.")
 
 
-def _red(settings: common.Settings, members: list[common.Member], run: dict, jobs: dict) -> None:
-    pulls = [common.get_pull(m.number) for m in members]
-    if len(members) == 1:
-        common.eject(pulls[0], settings,
-                     f"the full run failed with this pull request alone on the train: {run['html_url']}")
-    else:
-        batch = common.numbers(members)
-        for pull in pulls:
-            if common.SUSPECT not in common.labels(pull):
-                common.add_label(pull["number"], common.SUSPECT)
-            common.comment(pull["number"], f"The merge train's run with {batch} failed: {run['html_url']}\n\n"
-                           "Each of them now rides a train alone; the one that fails alone is removed "
-                           "from the queue.")
-        print(f"Run {run['html_url']} failed with {batch}; each is retested alone.")
-    report_failed_tests(pulls[0]["base"]["repo"]["full_name"], members, run, jobs)
-
-
-def _settle(settings: common.Settings, default: str, branch: str, tip: str) -> bool:
+def _settle(settings: common.Settings, default: str, branch: str, tip: str,
+            probes: dict[int, search.Probe]) -> bool:
     """Act on the train's run. Returns whether the train is finished and deleted."""
     if tip != branch[len(common.PREFIX):]:
         run = common.run_of(settings, branch, tip)
@@ -176,18 +163,19 @@ def _settle(settings: common.Settings, default: str, branch: str, tip: str) -> b
             jobs = common.run_jobs(run["id"])
             if common.no_runner(settings, jobs["jobs"]):
                 print(f"No runner picked up the failed jobs of {run['html_url']}; {common.numbers(members)} stays queued.")
-            else:
-                _red(settings, members, run, jobs)
+            elif not search.red(settings, branch, members, run, jobs, probes):
+                return False
     common.delete_branch(branch)
     return True
 
 
-def _describe(settings: common.Settings, default: str, trains: list[dict]) -> None:
-    for ref in trains:
-        branch, tip = ref["ref"][len("refs/heads/"):], ref["object"]["sha"]
+def _describe(settings: common.Settings, default: str, trains: dict[str, str],
+              probes: dict[str, dict[int, search.Probe]]) -> None:
+    for branch, tip in trains.items():
         run = common.run_of(settings, branch, tip)
         state = "no run" if run is None else f"run {run['html_url']} {run['conclusion'] or run['status']}"
         print(f"Train {branch}: {common.numbers(common.members(branch, tip)) or 'no member'}; {state}.")
+        search.describe(settings, probes.get(branch, {}))
     for pull, why in common.queued(settings, default):
         print(f"#{pull['number']} queued: {why or 'ready'}")
 
@@ -195,12 +183,18 @@ def _describe(settings: common.Settings, default: str, trains: list[dict]) -> No
 def run(settings: common.Settings, dry_run: bool) -> int:
     default = common.default_branch()
     while True:
-        trains = common.train_refs()
+        trains, probe_refs = {}, {}
+        for ref in common.train_refs():
+            branch = ref["ref"].removeprefix("refs/heads/")
+            refs = probe_refs if branch.startswith(search.PROBE_PREFIX) else trains
+            refs[branch] = ref["object"]["sha"]
+        probes = search.find_probes(settings, trains, probe_refs, dry_run=dry_run)
         if dry_run:
-            _describe(settings, default, trains)
+            _describe(settings, default, trains, probes)
             return 0
         if trains:
-            again = _settle(settings, default, trains[0]["ref"][len("refs/heads/"):], trains[0]["object"]["sha"])
+            branch = next(iter(trains))
+            again = _settle(settings, default, branch, trains[branch], probes.get(branch, {}))
         else:
             again = _assemble(settings, default)
         if not again:

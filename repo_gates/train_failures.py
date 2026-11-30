@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from itertools import islice
 
 from .github import ApiError, api
-from .train_common import Member, comment, has_comment_marker, numbers, run_jobs
+from .train_common import Member, all_jobs, comment, has_comment_marker, numbers
 
 MAX_FAILED_JOBS = 10
 MAX_TEST_IDS = 20
+MAX_TEST_FILES = 20
 MAX_ISSUE_SEARCHES = 20
 LOG_TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\s+")
 LOG_COLOR = re.compile(r"\x1b\[[0-9;]*m")
@@ -68,28 +70,46 @@ def failure_issues(repo: str, test_ids: Iterable[str]) -> dict[int, list[str]]:
     return matches
 
 
-def failed_jobs(run_id: int, listing: dict) -> Iterator[dict]:
-    for page in range(1, (listing["total_count"] + 99) // 100 + 1):
-        if page > 1:
-            try:
-                listing = run_jobs(run_id, page)
-            except ApiError as exc:
-                print(f"Could not list jobs for run {run_id}: {str(exc).splitlines()[0]}")
-                return
-        yield from (job for job in listing["jobs"] if job["conclusion"] == "failure")
+def job_test_ids(job: dict) -> tuple[str, ...] | None:
+    try:
+        log = api(f"actions/jobs/{job['id']}/logs", raw=True)
+    except ApiError as exc:
+        print(f"Could not read logs for job {job['id']}: {str(exc).splitlines()[0]}")
+        return None
+    return tuple(failed_test_ids(log))
 
 
-def report_failed_tests(repo: str, members: list[Member], run: dict, jobs: dict) -> None:
-    test_ids: dict[str, None] = {}
-    for job in islice(failed_jobs(run["id"], jobs), MAX_FAILED_JOBS):
-        try:
-            log = api(f"actions/jobs/{job['id']}/logs", raw=True)
-        except ApiError as exc:
-            print(f"Could not read logs for job {job['id']}: {str(exc).splitlines()[0]}")
-            continue
-        for test_id in failed_test_ids(log):
-            test_ids[test_id] = None
+def test_file(test_id: str) -> str:
+    return test_id.partition("::")[0]
 
+
+@dataclass(frozen=True)
+class Failures:
+    ids: tuple[str, ...]
+    files: tuple[str, ...] | None
+
+
+def read_failures(run_id: int, listing: dict, check: str | None = None) -> Failures:
+    ids: dict[str, None] = {}
+    complete = True
+    failed = (job for job in all_jobs(run_id, listing) if job["conclusion"] == "failure")
+    try:
+        for index, job in enumerate(islice(failed, MAX_FAILED_JOBS + (check is not None))):
+            if index == MAX_FAILED_JOBS:
+                complete = False
+                break
+            tests = job_test_ids(job)
+            if tests is None or (not tests and job["name"] != check):
+                complete = False
+            ids.update(dict.fromkeys(tests or ()))
+    except ApiError as exc:
+        print(f"Could not list jobs for run {run_id}: {str(exc).splitlines()[0]}")
+        complete = False
+    files = tuple(sorted({test_file(test_id) for test_id in ids})) if check is not None else ()
+    return Failures(tuple(ids), files if complete and 0 < len(files) <= MAX_TEST_FILES else None)
+
+
+def report_failed_tests(repo: str, members: list[Member], run: dict, test_ids: Iterable[str]) -> None:
     marker = f"<!-- repo-gates: train run {run['id']} -->"
     for number, matched_ids in failure_issues(repo, islice(test_ids, MAX_TEST_IDS)).items():
         ids = "\n".join(f"    {test_id}" for test_id in matched_ids)

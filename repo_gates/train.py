@@ -72,11 +72,13 @@ def _assemble(settings: common.Settings, default: str) -> bool:
         try:
             merge = common.merge_into_train(branch, pull["head"]["sha"], number)
         except ApiError as exc:
+            answer = str(exc).splitlines()[0].partition("failed: ")[2].removeprefix("gh: ")
             if exc.status == 409 and aboard:
                 ahead = ", ".join(f"#{p['number']}" for p in aboard)
-                print(f"#{number} conflicts with {ahead} ahead of it; it waits for the next train.")
+                print(f"#{number} conflicts with {ahead} ahead of it ({answer}); it waits for the next train.")
             elif exc.status == 409:
-                common.eject(pull, settings, f"it conflicts with `{default}`.")
+                print(f"#{number} conflicts with {default} ({answer}).")
+                common.eject(pull, settings, f"it conflicts with `{default}` (GitHub answered: {answer}).")
             else:
                 common.eject(pull, settings, f"GitHub refused to merge it into the train: {exc}")
             continue

@@ -10,6 +10,9 @@ inputs:
   label:
     description: Label that puts a pull request in the queue.
     default: queue
+  priority-label:
+    description: Label that puts a pull request at the front of the ready queue.
+    default: queue-priority
   max-batch:
     description: Most pull requests in one train.
     default: "5"
@@ -23,7 +26,7 @@ inputs:
     description: Boolean workflow_dispatch input set for each batch when hosted-authors is configured.
     default: ""
   token:
-    description: Token gh uses. The job needs actions, contents, pull-requests and statuses write, and checks read.
+    description: Token gh uses. The job needs actions, contents, issues, pull-requests and statuses write, and checks read.
     default: ${{ github.token }}
 runs:
   using: composite
@@ -39,10 +42,12 @@ runs:
         WORKFLOW: ${{ inputs.workflow }}
         CHECK: ${{ inputs.check }}
         LABEL: ${{ inputs.label }}
+        PRIORITY_LABEL: ${{ inputs.priority-label }}
         MAX_BATCH: ${{ inputs.max-batch }}
         WAIT: ${{ inputs.wait }}
         HOSTED_AUTHORS: ${{ inputs.hosted-authors }}
         HOSTED_INPUT: ${{ inputs.hosted-input }}
       run: |
         python3 -P -m repo_gates train --workflow "$WORKFLOW" --check "$CHECK" --label "$LABEL" \
+          --priority-label "$PRIORITY_LABEL" \
           --max-batch "$MAX_BATCH" --wait "$WAIT" --hosted-authors "$HOSTED_AUTHORS" --hosted-input "$HOSTED_INPUT"

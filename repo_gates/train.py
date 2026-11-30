@@ -2,8 +2,8 @@
 
 A pull request's own check runs a selection of the tests; the whole suite then runs
 once for a batch, on the exact tree that lands, before the default branch moves. One
-call advances the train as far as it can and exits; a workflow calls it when a pull
-request gets the queue label and when a CI run completes, so no runner waits for a run.
+call advances the train as far as it can and exits. A workflow calls it when a pull
+request gets either queue label and when a CI run completes, so no runner waits for a run.
 GitHub starts no workflow for the completion of a run the workflow's token dispatched,
 so the train's run calls the train itself as its last job, and that call uses --wait
 to see the run complete.
@@ -12,18 +12,20 @@ Everything it needs is read from GitHub on each call, so a call that crashed at 
 step is finished by the next one:
 
 - No branch `train/<sha>`: assemble. Take the open, non-draft pull requests from the
-  repository's own branches into the default branch that carry the label and whose
-  check passed on their head, lowest number first, up to --max-batch. Create `train/<default branch sha>` and merge each
-  head into it with the Merges API. Dispatch the workflow on the branch
-  (workflow_dispatch) and exit.
+  repository's own branches into the default branch that carry either queue label and
+  whose check passed on their head. Ready suspects ride alone. Otherwise priority pull
+  requests come first, with both groups in number order, up to --max-batch. Create
+  `train/<default branch sha>` and merge each head into it with the Merges API.
+  Dispatch the workflow on the branch (workflow_dispatch) and exit.
 - The branch exists and its run is queued or in progress: exit.
 - The run succeeded: merge each member pull request, in the train's order. Before each
   merge the default branch's tree must equal the train's tree before that member, and
   after it the train's tree with that member, so what lands is what the run tested.
-  The default branch's new head gets a `merge train` commit status that links the run.
+  Remove both queue labels from each landed pull request. The default branch's new
+  head gets a `merge train` commit status that links the run.
 - The run did not succeed but its check passed on the train's tip (a job after the
   check failed, such as the one that calls the train again): land as above.
-- The run failed: a train of one loses the label and gets a comment. A larger train
+- The run failed: a train of one loses its queue labels and gets a comment. A larger train
   gets `queue-suspect` on every member, and suspects then ride one per train, so the
   pull request that fails alone is the one removed. The train also comments on open
   issues that name the failing tests.
@@ -49,6 +51,7 @@ from .gitio import GateError
 
 PREFIX = "train/"
 SUSPECT = "queue-suspect"
+DEFAULT_PRIORITY_LABEL = "queue-priority"
 STATUS = "merge train"  # commit status on the default branch's head after a landing
 MERGE_MESSAGE = "Merge pull request #{number} into the merge train"
 MEMBER = re.compile(r"^Merge pull request #(\d+) into the merge train")
@@ -74,6 +77,11 @@ class Settings:
     wait: int = 0  # seconds to wait for a train's run that is still in progress
     hosted_authors: tuple[str, ...] = ()
     hosted_input: str = ""
+    priority_label: str = DEFAULT_PRIORITY_LABEL
+
+    @property
+    def queue_labels(self) -> tuple[str, str]:
+        return self.label, self.priority_label
 
 
 @dataclass(frozen=True)
@@ -105,13 +113,14 @@ def _comment(number: int, body: str) -> None:
 
 
 def _unlabel(pull: dict, *names: str) -> None:
-    for name in names:
-        if name in _labels(pull):
+    labels = _labels(pull)
+    for name in dict.fromkeys(names):
+        if name in labels:
             api(f"issues/{pull['number']}/labels/{quote(name, safe='')}", "DELETE")
 
 
 def _eject(pull: dict, settings: Settings, why: str) -> None:
-    _unlabel(pull, settings.label, SUSPECT)
+    _unlabel(pull, *settings.queue_labels, SUSPECT)
     _comment(pull["number"], f"The merge train removed this pull request from the queue: {why}\n\n"
                              f"Add the `{settings.label}` label again when that is resolved.")
     print(f"#{pull['number']} removed from the queue: {why}")
@@ -126,14 +135,15 @@ def _passed(sha: str, check: str) -> bool:
 
 
 def _queued(settings: Settings, default: str) -> list[tuple[dict, str]]:
-    """Each open pull request with the label, lowest number first, and why it is not
+    """Each open pull request with either queue label, lowest number first, and why it is not
     ready ('' when it is)."""
-    issues = api("issues", fields={"labels": settings.label, "state": "open", "per_page": "100"})
+    numbers = set()
+    for label in dict.fromkeys(settings.queue_labels):
+        issues = api("issues", fields={"labels": label, "state": "open", "per_page": "100"})
+        numbers.update(issue["number"] for issue in issues if "pull_request" in issue)
     found = []
-    for issue in sorted(issues, key=lambda issue: issue["number"]):
-        if "pull_request" not in issue:
-            continue
-        pull = api(f"pulls/{issue['number']}")
+    for number in sorted(numbers):
+        pull = api(f"pulls/{number}")
         if pull["state"] != "open":
             continue  # the issue listing still shows a pull request for seconds after it merges
         if pull["draft"]:
@@ -227,6 +237,7 @@ def _assemble(settings: Settings, default: str) -> bool:
             print(f"#{pull['number']} waits: {why}")
     ready = [pull for pull, why in queued if not why]
     suspects = [pull for pull in ready if SUSPECT in _labels(pull)]
+    ready.sort(key=lambda pull: settings.priority_label not in _labels(pull))
     batch = suspects[:1] or ready[:settings.max_batch]
     if not batch:
         print("No queued pull request is ready; nothing to assemble.")
@@ -268,6 +279,9 @@ def _land(settings: Settings, default: str, members: list[Member], run: dict) ->
     landed = [(m, pull) for m, pull in pulls if pull["merged"]]
     waiting = [(m, pull) for m, pull in pulls if not pull["merged"]]
 
+    for _, pull in landed:
+        _unlabel(pull, *settings.queue_labels)
+
     def stop(why: str) -> None:
         print(f"{why} {_numbers([m for m, _ in waiting]) or 'No member'} stays queued for the next train.")
         if landed:
@@ -276,7 +290,8 @@ def _land(settings: Settings, default: str, members: list[Member], run: dict) ->
                   f"dispatched {settings.workflow} on {default}.")
 
     for member, pull in waiting:
-        if pull["state"] != "open" or pull["head"]["sha"] != member.head or settings.label not in _labels(pull):
+        if (pull["state"] != "open" or pull["head"]["sha"] != member.head
+                or _labels(pull).isdisjoint(settings.queue_labels)):
             return stop(f"#{member.number} changed while the train ran.")
     while waiting:
         member, pull = waiting[0]
@@ -289,6 +304,7 @@ def _land(settings: Settings, default: str, members: list[Member], run: dict) ->
             _eject(pull, settings, f"the train's run passed ({run['html_url']}) but GitHub refused the merge: {exc}")
             return stop(f"#{member.number} could not be merged.")
         landed.append(waiting.pop(0))
+        _unlabel(pull, *settings.queue_labels)
         if _tree(default) != member.tree:
             return stop(f"Merging #{member.number} gave `{default}` a tree the train did not test.")
     head = _commit(default)

@@ -563,7 +563,7 @@ it only the patterns run. See [docs/adopting.md](docs/adopting.md#10-the-public-
 ```
 repo-gates train --workflow ci.yml [--check "CI success"] [--label queue] [--priority-label queue-priority]
                  [--max-batch 5] [--wait 0] [--dry-run]
-                 [--hosted-authors "LOGIN ..."] [--hosted-input INPUT]
+                 [--hosted-authors "LOGIN ..."] [--hosted-input INPUT] [--targeted-input INPUT]
 ```
 
 A pull request's own check can then stay small (static checks and the tests its diff
@@ -585,14 +585,16 @@ on it, so a call that died at any step is finished by the next one.
 
 | What the call finds | What it does |
 |---|---|
-| no train branch | Assembles a batch of up to `--max-batch` open, non-draft pull requests from the repository's own branches into the default branch. They must carry either queue label and have passed `--check` on their head. A ready suspect rides alone. Otherwise priority pull requests go first, with each group in number order. The train merges each head into the branch with the Merges API and dispatches `--workflow` on it (`workflow_dispatch`). |
+| no train branch | Assembles a batch of up to `--max-batch` open, non-draft pull requests from the repository's own branches into the default branch. They must carry either queue label and have passed `--check` on their head. When targeted runs are enabled, ready members with `queue-cleared` ride together first. Then a ready suspect rides alone, then priority pull requests ride ahead of other ready pull requests. Each group is in number order. The train merges each head into the branch with the Merges API and dispatches `--workflow` on it (`workflow_dispatch`). |
 | the train's run is queued or in progress | Nothing. |
 | the run succeeded | Merges each member pull request with a merge commit, in the train's order, and removes both queue labels. Before each merge the default branch's tree must equal the train's tree before that member, and after it the train's tree with that member. The default branch's new head then gets a `merge train` commit status that links the run. |
 | the run failed, one member | Removes both queue labels and comments with the run's URL. |
-| the run failed, several members | Adds `queue-suspect` to each and comments. Suspects then ride one per train, so the pull request that fails alone is the one removed and the others land. |
+| the run failed, several members eligible for targeted runs | Keeps the red train branch and dispatches a probe for each unchanged, queued member on its own branch. |
+| the train has probes | Reads each probe's check job and applies the verdict. Once all probes are decided or their members have left the search, deletes the train and its probes and assembles again. |
+| the run failed, several members, and no search starts | Adds `queue-suspect` to each, removes `queue-cleared` and comments. Suspects then ride one per train. |
 | the run was cancelled or failed only in jobs no runner picked up, the default branch moved, or a member got a new commit or no longer has either queue label | Deletes the branch and assembles again; nobody is removed. |
 
-After handling the pull requests on a failed run, the train reads the logs of the
+On a failed run, the train reads the logs of the
 first 10 failed jobs, or all failed jobs if there are fewer. It looks for pytest,
 Vitest, and Playwright failures. For issue reports, it takes the first 20 distinct
 test IDs and makes up to 20 searches of open issue titles and bodies in the same
@@ -617,8 +619,8 @@ request with GitHub's message.
 Merges made with the workflow's token start no `push` run, so the default branch does
 not rerun a tree that already passed. When a refused merge leaves the default branch
 on part of a train, a tree no run tested, the call dispatches the workflow on the
-default branch. `--dry-run` prints the train, its run and each queued pull request
-with what it waits for, and changes nothing.
+default branch. `--dry-run` prints the train, its run, any probes and their run
+states, and each queued pull request with what it waits for. It changes nothing.
 
 GitHub starts no workflow when a run that the workflow's token dispatched completes,
 so nothing would call the train when its own run ends. The CI workflow's last job
@@ -626,12 +628,43 @@ therefore starts the train's workflow on a `train/` branch, and that call passes
 `--wait 120`: the run is still in progress while its last job runs and completes
 seconds later.
 
-The workflow needs a `workflow_dispatch` trigger that runs the whole suite. The
+The workflow needs a `workflow_dispatch` trigger for a full run. The
 train token needs `actions: write` to dispatch workflows and download job logs, and
 `issues: write` to remove queue labels and post issue comments. Until a ruleset
 requires the train, a direct merge still moves the default branch, so a train in
-flight is rebuilt on the new commit when its run ends. See
+flight is rebuilt on the new commit when its successful run ends. See
 [docs/adopting.md](docs/adopting.md#a-merge-train).
+
+### Targeted runs after a batch fails
+
+A consumer repository can set `--targeted-input` (action input `targeted-input`) to
+the name of a string `workflow_dispatch` input with an empty default. Use a different
+name from `--hosted-input`. An empty setting leaves failed batches on the solo-ride
+path.
+
+A search starts when at least two members are still queued at the heads the train
+merged, no member has `queue-cleared` or `queue-suspect`, and the failed logs name
+the tests. The train requires at most 10 failed jobs with readable logs and at
+least one failing test ID in each failed job except `--check`. The IDs must name
+between one and 20 distinct files.
+
+Each probe branch, `train/probe/<base>/<number>`, merges just that pull request
+into the batch's original base. The probe sends the named input as a sorted JSON
+array of distinct test files. Each path is relative to the working directory of
+the job that printed it. The workflow runs the named files that exist in the
+probe's tree, skips lanes with no named files, and still runs `--check` and the
+job that advances the train. Full runs omit the targeted input.
+
+A passing probe adds `queue-cleared`. A probe that fails a named file removes
+its member from the queue. A canceled probe, a probe whose failed jobs got no
+runner, or a completed run without a completed check gets one retry. Other
+undecided outcomes send that member to a solo ride with a comment. Members that
+leave the queue, merge, or change heads during the search receive no verdict.
+
+The search holds the train's slot and stays on the original base if the default
+branch moves. Cleared members need a full run on the current base before they can
+land. A red cleared batch sends its members to solo rides. Delete any
+`train/probe/` branches before switching to a version that predates targeted runs.
 
 ### Route batches to GitHub-hosted runners
 
@@ -766,8 +799,8 @@ its dated metrics use, and grants `contents: read` and `issues: write`.
 
 `train/action.yml` (`uses: sophieships/repo-gates/train@<sha>`) runs `repo-gates train`
 the same way. Inputs are `workflow`, `check` (`CI success`), `label` (`queue`),
-`priority-label` (`queue-priority`), `max-batch` (5), `wait` (0), `hosted-authors` and
-`hosted-input` (both empty by default), and `token`.
+`priority-label` (`queue-priority`), `max-batch` (5), `wait` (0), `hosted-authors`,
+`hosted-input`, `targeted-input` (all empty by default), and `token`.
 It reads GitHub only, so its job needs no checkout.
 
 ## Development

@@ -72,6 +72,7 @@ def parser() -> argparse.ArgumentParser:
                         "for the call the run starts as its last job")
     t.add_argument("--hosted-authors", default="", help="space-separated PR author logins that need hosted runners")
     t.add_argument("--hosted-input", default="", help="workflow_dispatch input for whether a batch needs hosted runners")
+    t.add_argument("--targeted-input", default="", help="workflow_dispatch input for a probe's failing test files")
     t.add_argument("--dry-run", action="store_true", help="print the train and the queue; change nothing")
     t = sub.add_parser("public-text", help="fail text that names a private detail: a home path, host name, "
                                            "session id or private term")
@@ -127,10 +128,13 @@ def run(args: argparse.Namespace) -> int:
     if args.command == "train":
         if args.max_batch < 1:
             raise GateError("--max-batch must be at least 1")
+        if args.targeted_input and args.targeted_input == args.hosted_input:
+            raise GateError("--targeted-input and --hosted-input must name different inputs")
         return train.run(Settings(args.workflow, args.check, args.label, args.max_batch, args.wait,
                                   priority_label=args.priority_label,
                                   hosted_authors=tuple(args.hosted_authors.split()),
-                                  hosted_input=args.hosted_input), args.dry_run)
+                                  hosted_input=args.hosted_input,
+                                  targeted_input=args.targeted_input), args.dry_run)
     if args.command == "public-text":
         return run_public_text(args)
     if args.command == "metrics":

@@ -12,6 +12,7 @@ import sys
 
 from . import ceilings, ci_audit, config, file_size, gitio, guard, metrics, public_text, size, train
 from .gitio import GateError
+from .train_common import DEFAULT_PRIORITY_LABEL, Settings
 
 
 def parser() -> argparse.ArgumentParser:
@@ -63,7 +64,7 @@ def parser() -> argparse.ArgumentParser:
     t.add_argument("--workflow", required=True, help="workflow file the train dispatches on its branch, e.g. ci.yml")
     t.add_argument("--check", default="CI success", help="check that must have passed on a pull request's head")
     t.add_argument("--label", default="queue", help="label that puts a pull request in the queue")
-    t.add_argument("--priority-label", default=train.DEFAULT_PRIORITY_LABEL,
+    t.add_argument("--priority-label", default=DEFAULT_PRIORITY_LABEL,
                    help="label that puts a pull request at the front of the ready queue")
     t.add_argument("--max-batch", type=int, default=5, help="most pull requests in one train")
     t.add_argument("--wait", type=int, default=0, metavar="SECONDS",
@@ -126,10 +127,10 @@ def run(args: argparse.Namespace) -> int:
     if args.command == "train":
         if args.max_batch < 1:
             raise GateError("--max-batch must be at least 1")
-        return train.run(train.Settings(args.workflow, args.check, args.label, args.max_batch, args.wait,
-                                        priority_label=args.priority_label,
-                                        hosted_authors=tuple(args.hosted_authors.split()),
-                                        hosted_input=args.hosted_input), args.dry_run)
+        return train.run(Settings(args.workflow, args.check, args.label, args.max_batch, args.wait,
+                                  priority_label=args.priority_label,
+                                  hosted_authors=tuple(args.hosted_authors.split()),
+                                  hosted_input=args.hosted_input), args.dry_run)
     if args.command == "public-text":
         return run_public_text(args)
     if args.command == "metrics":

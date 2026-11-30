@@ -592,8 +592,9 @@ on it, so a call that died at any step is finished by the next one.
 | the run failed, several members | Adds `queue-suspect` to each and comments. Suspects then ride one per train, so the pull request that fails alone is the one removed and the others land. |
 | the run was cancelled or failed only in jobs no runner picked up, the default branch moved, or a member got a new commit or no longer has either queue label | Deletes the branch and assembles again; nobody is removed. |
 
-After handling the pull requests on a failed run, the train reads up to 10 failed
-job logs for pytest, Vitest, and Playwright failures. It takes up to 20 distinct
+After handling the pull requests on a failed run, the train reads the logs of the
+first 10 failed jobs, or all failed jobs if there are fewer. It looks for pytest,
+Vitest, and Playwright failures. For issue reports, it takes the first 20 distinct
 test IDs and makes up to 20 searches of open issue titles and bodies in the same
 repository. For pytest, it searches for the node ID without parameters, then for
 the file path if the node ID has no matches. For Vitest and Playwright, it searches

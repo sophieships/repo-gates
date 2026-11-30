@@ -42,7 +42,7 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from itertools import islice
 from urllib.parse import quote
 
@@ -73,11 +73,11 @@ class Settings:
     workflow: str
     check: str
     label: str
-    priority_label: str = field(default=DEFAULT_PRIORITY_LABEL, kw_only=True)
     max_batch: int
     wait: int = 0  # seconds to wait for a train's run that is still in progress
     hosted_authors: tuple[str, ...] = ()
     hosted_input: str = ""
+    priority_label: str = DEFAULT_PRIORITY_LABEL
 
     @property
     def queue_labels(self) -> tuple[str, str]:

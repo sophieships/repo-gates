@@ -625,8 +625,8 @@ queued and passed, and only while each merge gives the tree the branch claims.
 
 A skipped check is not a pass: a ruleset accepts a `--check` that was skipped (a
 draft's run), the train does not. A pull request that conflicts with the default
-branch is removed with a comment; one that conflicts only with a member ahead of it
-waits for the next train. A merge GitHub refuses for another reason removes the pull
+branch is removed with a comment that quotes GitHub's answer; one that conflicts only
+with a member ahead of it waits for the next train, and the log quotes the answer. A merge GitHub refuses for another reason removes the pull
 request with GitHub's message.
 
 Merges made with the workflow's token start no `push` run, so the default branch does

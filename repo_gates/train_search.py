@@ -148,7 +148,7 @@ def _apply(settings: common.Settings, pull: dict, run: dict, marker: str, verdic
     if label not in common.labels(pull):
         common.add_label(pull["number"], label)
     next_ride = ("cleared this pull request for a full run" if verdict == "pass"
-                 else "will retest this pull request alone")
+                 else "will retest this pull request")
     common.comment(pull["number"], f"The merge train {next_ride}: {reason}.\n\n{marker}")
 
 
@@ -169,9 +169,10 @@ def _fallback(settings: common.Settings, members: list[common.Member], pulls: li
         if not marker or not common.has_comment_marker(pull["number"], run["created_at"], marker):
             suffix = f"\n\n{marker}" if marker else ""
             common.comment(pull["number"], f"The merge train's run with {batch} failed: {run['html_url']}\n\n"
-                           "Each of them now rides a train alone; the one that fails alone is removed "
+                           "Each of them is retested with only the ancestors it needs. A pull request "
+                           "that fails on its own is removed "
                            f"from the queue.{suffix}")
-    print(f"Run {run['html_url']} failed with {batch}; each is retested alone.")
+    print(f"Run {run['html_url']} failed with {batch}; each is retested with only the ancestors it needs.")
 
 
 def red(settings: common.Settings, branch: str, members: list[common.Member], run: dict, jobs: dict,
@@ -186,11 +187,12 @@ def red(settings: common.Settings, branch: str, members: list[common.Member], ru
 
     start = f"<!-- repo-gates: train run {run['id']} -->"
     verdict_marker = f"<!-- repo-gates: probe for train run {run['id']} -->"
+    fail_marker = f"<!-- repo-gates: failed probe -->\n{verdict_marker}"
     since = run["created_at"]
-    aboard = []
+    aboard = set()
     for member, pull in zip(members, pulls):
         if _aboard(settings, member, pull):
-            aboard.append((member, pull))
+            aboard.add(member.number)
         else:
             # A pass cleared the probed head only; a pushed or dequeued member rides as usual.
             common.unlabel(pull, common.CLEARED)
@@ -208,29 +210,47 @@ def red(settings: common.Settings, branch: str, members: list[common.Member], ru
                     _fallback(settings, members, pulls, run, f"<!-- repo-gates: solo for train run {run['id']} -->")
                     return True
 
-    pending = False
+    pending, blocked = set(), {}
+    parents = {member.parent for member in members if member.parent is not None}
     base = branch.removeprefix(common.PREFIX)
-    for member, pull in aboard:
+    for member, pull in zip(members, pulls):
         number = member.number
+        inherited = blocked.get(member.parent)
+        if inherited:
+            blocked[number] = inherited
+        if number in parents and common.has_comment_marker(number, since, fail_marker):
+            blocked[number] = f"ancestor #{number} failed its probe"
+            continue
+        if number not in aboard:
+            blocked.setdefault(number, f"ancestor #{number} left the search")
+            continue
         if common.has_comment_marker(number, since, verdict_marker):
             continue
-        probe = probes.get(number)
-        if probe is None or not probe.files:
-            if not common.has_comment_marker(number, since, start):
-                common.comment(number, f"The merge train is checking this pull request separately after "
-                               f"its batch failed ({run['html_url']}).\n\n{start}")
-            reason = "the failing test files could not be recovered"
-            if files:
-                probe, reason = _make_probe(base, member, run, files, probe)
-        if probe is not None and probe.files:
-            verdict, reason = _advance_probe(settings, probe, pull)
+        if inherited:
+            verdict, reason = "undecided", f"{inherited}. It waits for its base to be settled"
         else:
             verdict = "undecided"
+            probe = probes.get(number)
+            if probe is None or not probe.files:
+                if not common.has_comment_marker(number, since, start):
+                    common.comment(number, f"The merge train is checking this pull request separately after "
+                                   f"its batch failed ({run['html_url']}).\n\n{start}")
+                reason = "the failing test files could not be recovered"
+                if files:
+                    probe, reason = _make_probe(base, member, run, files, probe)
+            if probe is not None and probe.files:
+                verdict, reason = _advance_probe(settings, probe, pull)
+            if member.parent in pending:
+                verdict, reason = "pending", f"waiting for ancestor #{member.parent}'s probe"
         print(f"Probe {PROBE_PREFIX}{base}/{number}: {verdict}; {reason}.")
         if verdict == "pending":
-            pending = True
+            pending.add(number)
         elif _aboard(settings, member, pull := common.get_pull(number)):
-            _apply(settings, pull, run, verdict_marker, verdict, reason)
+            if verdict == "fail":
+                blocked[number] = f"ancestor #{number} failed its probe"
+            _apply(settings, pull, run, fail_marker if verdict == "fail" else verdict_marker, verdict, reason)
+        else:
+            blocked.setdefault(number, f"ancestor #{number} left the search")
     return not pending
 
 

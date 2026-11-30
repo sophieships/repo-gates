@@ -563,7 +563,7 @@ it only the patterns run. See [docs/adopting.md](docs/adopting.md#10-the-public-
 ```
 repo-gates train --workflow ci.yml [--check "CI success"] [--label queue] [--priority-label queue-priority]
                  [--max-batch 5] [--wait 0] [--dry-run]
-                 [--hosted-authors "LOGIN ..."] [--hosted-input INPUT] [--targeted-input INPUT]
+                 [--hosted-authors "LOGIN ..."] [--hosted-input INPUT] [--targeted-input INPUT] [--stacked]
 ```
 
 A pull request's own check can then stay small (static checks and the tests its diff
@@ -578,6 +578,24 @@ default). The `--priority-label` label (`queue-priority` by default) also queues
 pull request and puts it ahead of ordinary ready pull requests. Use it for a pull
 request that repairs the train or CI, or that the maintainer wants merged first.
 
+A queued pull request can use another open, queued pull request's head branch in
+the same repository as its base. It needs the same passing head check as a pull
+request based on the default branch. A stack rides in parent order. The train keeps
+the stack together up to `--max-batch` and leaves any remaining children queued for
+a later train. A child that cannot board with its parent waits with the parent's
+pull request number in the reason. Stacking is off unless the consumer repository
+sets `--stacked` (action input `stacked: true`), and a protected base branch, such as a
+long-lived release branch, never makes a stack: a fix based on it is meant for it. A
+pull request based on a branch that no queued pull request in the same repository
+heads, or on a protected one, waits with `its base is <branch>`. Once a parent has
+landed, a child outside that batch can ride when its base is the default branch. If
+GitHub refuses to change a stacked member's base, the train ejects that member as it
+does on a refused merge.
+
+The stack takes its root pull request's place in number order. A ready priority
+member gives the stack priority. A cleared member can bring the ancestors it
+needs. A suspect rides with only its ancestors.
+
 Each call advances the train as far as it can and exits. It reads its state from
 GitHub. The train is a branch `train/<sha of the default branch it started from>`,
 its members are the merge commits on that branch, and its result is the workflow run
@@ -585,13 +603,13 @@ on it, so a call that died at any step is finished by the next one.
 
 | What the call finds | What it does |
 |---|---|
-| no train branch | Assembles a batch of up to `--max-batch` open, non-draft pull requests from the repository's own branches into the default branch. They must carry either queue label and have passed `--check` on their head. When targeted runs are enabled, ready members with `queue-cleared` ride together first. Then a ready suspect rides alone, then priority pull requests ride ahead of other ready pull requests. Each group is in number order. The train merges each head into the branch with the Merges API and dispatches `--workflow` on it (`workflow_dispatch`). |
+| no train branch | Assembles a batch of up to `--max-batch` open, non-draft pull requests from the repository's own branches. They must carry either queue label and have passed `--check` on their head. When targeted runs are enabled, ready members with `queue-cleared` ride together first. Then a ready suspect rides with its ancestors, then priority stacks and pull requests ride ahead of ordinary ones. The train merges each head into the branch with the Merges API and dispatches `--workflow` on it (`workflow_dispatch`). |
 | the train's run is queued or in progress | Nothing. |
-| the run succeeded | Merges each member pull request with a merge commit, in the train's order, and removes both queue labels. Before each merge the default branch's tree must equal the train's tree before that member, and after it the train's tree with that member. The default branch's new head then gets a `merge train` commit status that links the run. |
+| the run succeeded | Merges each member pull request with a merge commit, in the train's order, and removes both queue labels. Before merging a stacked member, the train changes its base to the default branch if GitHub has not already done so. Before each merge the default branch's tree must equal the train's tree before that member, and after it the train's tree with that member. The default branch's new head then gets a `merge train` commit status that links the run. |
 | the run failed, one member | Removes both queue labels and comments with the run's URL. |
 | the run failed, several members eligible for targeted runs | Keeps the red train branch and dispatches a probe for each unchanged, queued member on its own branch. |
 | the train has probes | Reads each probe's check job and applies the verdict. Once all probes are decided or their members have left the search, deletes the train and its probes and assembles again. |
-| the run failed, several members, and no search starts | Adds `queue-suspect` to each, removes `queue-cleared` and comments. Suspects then ride one per train. |
+| the run failed, several members, and no search starts | Adds `queue-suspect` to each, removes `queue-cleared` and comments. Each suspect then rides with only the ancestors it needs. |
 | the run was cancelled or failed only in jobs no runner picked up, the default branch moved, or a member got a new commit or no longer has either queue label | Deletes the branch and assembles again; nobody is removed. |
 
 On a failed run, the train reads the logs of the
@@ -620,7 +638,8 @@ Merges made with the workflow's token start no `push` run, so the default branch
 not rerun a tree that already passed. When a refused merge leaves the default branch
 on part of a train, a tree no run tested, the call dispatches the workflow on the
 default branch. `--dry-run` prints the train, its run, any probes and their run
-states, and each queued pull request with what it waits for. It changes nothing.
+states, and each queued pull request with what it waits for. It names the parent
+of each stacked pull request. It changes nothing.
 
 GitHub starts no workflow when a run that the workflow's token dispatched completes,
 so nothing would call the train when its own run ends. The CI workflow's last job
@@ -649,21 +668,26 @@ least one failing test ID in each failed job except `--check`. The IDs must name
 between one and 20 distinct files.
 
 Each probe branch, `train/probe/<base>/<number>`, merges just that pull request
-into the batch's original base. The probe sends the named input as a sorted JSON
+into the batch's original base. A stacked pull request's head already includes
+its ancestors' changes. The probe sends the named input as a sorted JSON
 array of distinct test files. Each path is relative to the working directory of
 the job that printed it. The workflow runs the named files that exist in the
 probe's tree, skips lanes with no named files, and still runs `--check` and the
 job that advances the train. Full runs omit the targeted input.
 
 A passing probe adds `queue-cleared`. A probe that fails a named file removes
-its member from the queue. A canceled probe, a probe whose failed jobs got no
+its member from the queue. The train holds a stacked member's verdict while an
+ancestor's probe is pending. If the ancestor's probe fails, the stacked member's
+verdict is undecided and it stays queued until its base is settled. A canceled
+probe, a probe whose failed jobs got no
 runner, or a completed run without a completed check gets one retry. Other
-undecided outcomes send that member to a solo ride with a comment. Members that
+undecided outcomes send that member to another ride with only the ancestors it
+needs, with a comment. Members that
 leave the queue, merge, or change heads during the search receive no verdict.
 
 The search holds the train's slot and stays on the original base if the default
 branch moves. Cleared members need a full run on the current base before they can
-land. A red cleared batch sends its members to solo rides. Delete any
+land. A red cleared batch retests each member with only the ancestors it needs. Delete any
 `train/probe/` branches before switching to a version that predates targeted runs.
 
 ### Route batches to GitHub-hosted runners
@@ -800,7 +824,7 @@ its dated metrics use, and grants `contents: read` and `issues: write`.
 `train/action.yml` (`uses: sophieships/repo-gates/train@<sha>`) runs `repo-gates train`
 the same way. Inputs are `workflow`, `check` (`CI success`), `label` (`queue`),
 `priority-label` (`queue-priority`), `max-batch` (5), `wait` (0), `hosted-authors`,
-`hosted-input`, `targeted-input` (all empty by default), and `token`.
+`hosted-input`, `targeted-input` (all empty by default), `stacked` (`false`), and `token`.
 It reads GitHub only, so its job needs no checkout.
 
 ## Development

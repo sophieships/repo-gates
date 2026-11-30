@@ -63,6 +63,8 @@ def parser() -> argparse.ArgumentParser:
     t.add_argument("--workflow", required=True, help="workflow file the train dispatches on its branch, e.g. ci.yml")
     t.add_argument("--check", default="CI success", help="check that must have passed on a pull request's head")
     t.add_argument("--label", default="queue", help="label that puts a pull request in the queue")
+    t.add_argument("--priority-label", default=train.DEFAULT_PRIORITY_LABEL,
+                   help="label that puts a pull request at the front of the ready queue")
     t.add_argument("--max-batch", type=int, default=5, help="most pull requests in one train")
     t.add_argument("--wait", type=int, default=0, metavar="SECONDS",
                    help="wait this long for a train's run that is still in progress; "
@@ -125,6 +127,7 @@ def run(args: argparse.Namespace) -> int:
         if args.max_batch < 1:
             raise GateError("--max-batch must be at least 1")
         return train.run(train.Settings(args.workflow, args.check, args.label, args.max_batch, args.wait,
+                                        priority_label=args.priority_label,
                                         hosted_authors=tuple(args.hosted_authors.split()),
                                         hosted_input=args.hosted_input), args.dry_run)
     if args.command == "public-text":

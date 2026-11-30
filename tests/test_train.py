@@ -276,6 +276,42 @@ class Train(RepoCase):
         self.assertIn("#13 waits: its branch is in another repository", result.out)
         self.assertNotIn("#10", result.out)
 
+    def test_a_priority_pull_request_rides_before_older_queued_pull_requests(self):
+        self.pull(5, {"five.txt": "5\n"})
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(7, {"seven.txt": "7\n"}, labels=("queue-priority",))
+
+        result = self.advance()
+
+        self.assertIn(f"Train {self.trains()[0]}: #7, #3, #5;", result.out)
+
+    def test_a_suspect_rides_alone_ahead_of_a_priority_pull_request(self):
+        self.pull(3, {"three.txt": "3\n"}, labels=("queue-priority",))
+        self.pull(5, {"five.txt": "5\n"}, labels=("queue", "queue-suspect"))
+
+        result = self.advance()
+
+        self.assertIn(f"Train {self.trains()[0]}: #5;", result.out)
+
+    def test_pull_requests_with_the_configured_priority_label_ride_once_in_number_order(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(8, {"eight.txt": "8\n"}, labels=("urgent",))
+        self.pull(5, {"five.txt": "5\n"}, labels=("queue", "urgent"))
+
+        result = self.advance("--priority-label", "urgent", "--max-batch", "2")
+
+        self.assertIn(f"Train {self.trains()[0]}: #5, #8;", result.out)
+
+    def test_a_priority_pull_request_waits_for_its_check_while_others_ride(self):
+        self.pull(3, {"three.txt": "3\n"}, labels=("queue-priority",), check="failure")
+        self.pull(5, {"five.txt": "5\n"})
+        self.pull(7, {"seven.txt": "7\n"})
+
+        result = self.advance()
+
+        self.assertIn("#3 waits: `CI success` has not passed on its head", result.out)
+        self.assertIn(f"Train {self.trains()[0]}: #5, #7;", result.out)
+
     def test_a_batch_with_a_listed_author_requests_hosted_runners(self):
         self.pull(3, {"three.txt": "3\n"})
         self.pull(5, {"five.txt": "5\n"}, author="dependabot[bot]")
@@ -528,7 +564,7 @@ class Train(RepoCase):
         self.assertEqual(len(self.forge.searches), 1)
 
     def test_the_member_that_fails_alone_leaves_the_queue_and_the_other_lands(self):
-        self.pull(3, {"three.txt": "3\n"})
+        self.pull(3, {"three.txt": "3\n"}, labels=("queue", "queue-priority"))
         self.pull(5, {"five.txt": "5\n"})
         self.advance()
         self.forge.finish("failure")
@@ -638,8 +674,8 @@ class Train(RepoCase):
         self.assertIn(f"Landed #3 on main: the tree run {RUN_URL.format(1)} tested.", result.out)
 
     def test_a_call_that_died_between_two_merges_is_finished_by_the_next(self):
-        self.pull(3, {"three.txt": "3\n"})
-        self.pull(5, {"five.txt": "5\n"})
+        self.pull(3, {"three.txt": "3\n"}, labels=("queue", "queue-priority"))
+        self.pull(5, {"five.txt": "5\n"}, labels=("queue-priority", "reviewed"))
         self.advance()
         tested = self.sha(f"{self.trains()[0]}^{{tree}}")
         self.forge.finish("success")
@@ -648,6 +684,8 @@ class Train(RepoCase):
         self.advance()
 
         self.assertEqual(self.merged(), [3, 5])
+        self.assertEqual(self.forge.pulls[3]["labels"], set())
+        self.assertEqual(self.forge.pulls[5]["labels"], {"reviewed"})
         self.assertEqual(self.sha("main^{tree}"), tested)
         self.assertEqual(self.trains(), [])
         self.assertEqual(len(self.forge.runs), 1)

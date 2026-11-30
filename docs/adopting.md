@@ -496,7 +496,7 @@ would run it a second time.
            DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
          run: gh workflow run merge-train.yml --ref "$DEFAULT_BRANCH"
    ```
-2. Create the labels `queue` and `queue-suspect`.
+2. Create the labels `queue`, `queue-priority`, and `queue-suspect`.
 3. Add `.github/workflows/merge-train.yml`:
 
    ```yaml
@@ -524,7 +524,10 @@ would run it a second time.
    jobs:
      train:
        name: Merge train
-       if: github.event_name != 'pull_request_target' || github.event.label.name == 'queue'
+       if: >-
+         github.event_name != 'pull_request_target' ||
+         github.event.label.name == 'queue' ||
+         github.event.label.name == 'queue-priority'
        runs-on: <the runs-on expression the repo's light jobs use>
        timeout-minutes: 10
        steps:
@@ -537,7 +540,7 @@ would run it a second time.
    `workflows:` takes the CI workflow's `name:`, `workflow:` its file name. One call
    takes seconds and holds no runner while the suite runs. `actions: write` includes
    the read permission needed to download failed job logs. `issues: write` allows
-   the train to comment on open issues that name failing tests.
+   the train to remove queue labels and to comment on open issues that name failing tests.
 4. Tell agents, in the repo's AGENTS.md, to add `queue` where they used to set
    auto-merge, and that a pull request the train removed has a comment saying why.
 5. A workflow that reruns failed CI jobs skips the `train/` branches: the train reads

@@ -751,7 +751,7 @@ fails, after filing or commenting on the issue, and on exit 2 without filing.
 `metrics/action.yml` (`uses: sophieships/repo-gates/metrics@<sha>`) runs `repo-gates metrics
 check` the same way, in the caller's checkout, and fails when the check fails. The runner
 downloads the action like any other, so a job on a GitHub-hosted runner can run the
-ratchet without credentials for a private repo-gates. A job that installs repo-gates with
+ratchet without credentials for a private fork of repo-gates. A job that installs repo-gates with
 `uvx --from git+https://…` cannot. The job installs the tools its metrics call first.
 
 `metrics-report/action.yml` runs `repo-gates metrics report --report-issue` in the

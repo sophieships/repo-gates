@@ -7,7 +7,7 @@ runs:
       shell: bash
       env:
         # This file is in metrics/; the package is at the root of the action's checkout,
-        # which the runner downloads like any action, so a private repo-gates needs no
+        # which the runner downloads like any action, so a private fork of repo-gates needs no
         # git credentials. -P keeps the working directory off sys.path, so a repo_gates
         # package in the checkout cannot replace this one.
         PYTHONPATH: ${{ github.action_path }}/..

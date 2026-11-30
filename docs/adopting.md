@@ -695,8 +695,8 @@ without `ratchet-loosen`.
    ```
 
    The action runs from the runner's download of repo-gates, so the job also works on a
-   GitHub-hosted runner, which has no credentials for a private repo-gates. For local runs,
-   add a Makefile target that runs the pinned version (`REPO_GATES` from step 5 above):
+   GitHub-hosted runner, which has no credentials for a private fork of repo-gates.
+   For local runs, add a Makefile target that runs the pinned version (`REPO_GATES` from step 5 above):
 
    ```make
    .PHONY: metrics-check

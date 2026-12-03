@@ -19,6 +19,9 @@ DEFAULT_PRIORITY_LABEL = "queue-priority"
 STATUS = "merge train"  # commit status on the default branch's head after a landing
 MERGE_MESSAGE = "Merge pull request #{number} into the merge train"
 MEMBER = re.compile(r"^Merge pull request #(\d+) into the merge train(?:\n\nStacked on #(\d+))?")
+# GitHub's closing keywords. A merge made with the workflow token does not close the issues a
+# pull request body names, but the same keywords in a merge commit on the default branch do.
+CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)\b", re.IGNORECASE)
 RUN_POLLS = 12  # a dispatched run is listed within seconds; wait up to a minute for it
 RUN_POLL_SECONDS = 5
 MERGE_TRIES = 6  # GitHub answers 405 while it recomputes mergeability after the merge before
@@ -271,10 +274,14 @@ def merge_into_branch(branch: str, head: str, message: str) -> dict | None:
     return api("merges", "POST", {"base": branch, "head": head, "commit_message": message})
 
 
-def merge_pull(member: Member) -> None:
+def merge_pull(member: Member, pull: dict) -> None:
+    fields = {"merge_method": "merge", "sha": member.head}
+    closes = dict.fromkeys(CLOSING.findall(pull.get("body") or ""))
+    if closes:
+        fields["commit_message"] = "\n".join(f"Closes #{number}" for number in closes)
     for attempt in range(1, MERGE_TRIES + 1):
         try:
-            api(f"pulls/{member.number}/merge", "PUT", {"merge_method": "merge", "sha": member.head})
+            api(f"pulls/{member.number}/merge", "PUT", fields)
             return
         except ApiError as exc:
             if exc.status != 405 or attempt == MERGE_TRIES:

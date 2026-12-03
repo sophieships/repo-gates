@@ -171,7 +171,7 @@ def _land(settings: common.Settings, default: str, members: list[common.Member],
             if base != default:
                 api(f"pulls/{member.number}", "PATCH", {"base": default})
             refused = "GitHub refused the merge"
-            common.merge_pull(member)
+            common.merge_pull(member, pull)
         except ApiError as exc:
             waiting.pop(0)
             common.eject(pull, settings, f"the train's run passed ({run['html_url']}) but {refused}: {exc}")

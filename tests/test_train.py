@@ -48,9 +48,9 @@ class Forge:
         return git(self.repo, *args).strip()
 
     def open_pull(self, number: int, branch: str, *, labels=("queue",), check="success", draft=False,
-                  base="main", fork=False, author="contributor") -> None:
+                  base="main", fork=False, author="contributor", body="") -> None:
         self.pulls[number] = {"branch": branch, "labels": set(labels), "draft": draft, "base": base,
-                              "author": author, "merged_head": None,
+                              "author": author, "merged_head": None, "body": body,
                               "repo": "stranger/app" if fork else "example/app"}
         if check:
             self.check(number, check)
@@ -98,10 +98,10 @@ class Forge:
         self.git("update-ref", f"refs/heads/{base}", commit)
         return commit
 
-    def merge_pull(self, number: int) -> None:
+    def merge_pull(self, number: int, commit_message: str = "") -> None:
         pull = self.pulls[number]
         head = self.head(number)
-        self.merge(pull["base"], head, f"Merge pull request #{number}")
+        self.merge(pull["base"], head, f"Merge pull request #{number}" + (f"\n\n{commit_message}" if commit_message else ""))
         pull["merged_head"] = head
         if self.delete_merged_branches and pull["branch"] not in self.protected:
             self.git("branch", "-D", pull["branch"])
@@ -113,7 +113,7 @@ class Forge:
         pull = self.pulls[number]
         return {"number": number, "draft": pull["draft"], "merged": pull["merged_head"] is not None,
                 "state": "closed" if pull["merged_head"] else "open",
-                "user": {"login": pull["author"]},
+                "user": {"login": pull["author"]}, "body": pull["body"],
                 "base": {"ref": pull["base"], "repo": {"full_name": "example/app"}},
                 "head": {"sha": self.head(number), "ref": pull["branch"], "repo": {"full_name": pull["repo"]}},
                 "labels": [{"name": n} for n in sorted(pull["labels"])]}
@@ -186,8 +186,9 @@ class Forge:
             if self.recomputing.get(number):
                 self.recomputing[number] -= 1
                 raise GateError("gh api  failed: gh: Base branch was modified. Review and try the merge again. (HTTP 405)")
+            message = fields.pop("commit_message", "")
             assert fields == {"merge_method": "merge", "sha": self.head(number)}, fields
-            self.merge_pull(number)
+            self.merge_pull(number, message)
             return {"merged": True}
         if parts[0] == "issues" and parts[2] == "labels":
             labels = self.pulls[int(parts[1])]["labels"]
@@ -362,6 +363,20 @@ class Train(RepoCase):
         self.assertEqual(self.sha("main^{tree}"), tested)
         self.assertEqual(self.files("main"), ["README", "five.txt", "seven.txt", "three.txt"])
         self.assertEqual(self.run_branches(), [train])
+
+    def test_a_landed_merge_commit_names_the_issues_its_pull_request_closes(self):
+        self.pull(3, {"three.txt": "3\n"}, body="Closes #41 and fixes: #42.\nRefs #43. Resolved #41.")
+        self.pull(5, {"five.txt": "5\n"}, body="Refs #44; prefixes #45 and closest #46.")
+
+        self.advance()
+        self.forge.finish("success")
+        self.advance()
+
+        merges = {message.strip().splitlines()[0]: message.strip()
+                  for message in self.forge.git("log", "--merges", "--format=%B%x00", "main").split("\0")
+                  if message.strip()}
+        self.assertEqual(merges["Merge pull request #3"], "Merge pull request #3\n\nCloses #41\nCloses #42")
+        self.assertEqual(merges["Merge pull request #5"], "Merge pull request #5")
 
     def test_a_child_github_retargets_on_branch_deletion_lands_without_a_patch(self):
         self.pull(3, {"three.txt": "3\n"})

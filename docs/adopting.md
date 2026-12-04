@@ -521,9 +521,9 @@ would run it a second time.
    ```yaml
    name: Merge train
    on:
-     # pull_request_target runs this file from the default branch with a write token.
-     # The job checks out nothing, so no pull-request code runs with that token.
-     pull_request_target:
+     # Not pull_request_target: GitHub refuses that event on a public repository unless an
+     # Actions policy allows it. A fork's run gets a read-only token, so the job skips forks.
+     pull_request:
        types: [labeled]
      workflow_run:
        workflows: [CI]
@@ -544,9 +544,9 @@ would run it a second time.
      train:
        name: Merge train
        if: >-
-         github.event_name != 'pull_request_target' ||
-         github.event.label.name == 'queue' ||
-         github.event.label.name == 'queue-priority'
+         github.event_name != 'pull_request' ||
+         (github.event.pull_request.head.repo.full_name == github.repository &&
+         (github.event.label.name == 'queue' || github.event.label.name == 'queue-priority'))
        runs-on: <the runs-on expression the repo's light jobs use>
        timeout-minutes: 10
        steps:
@@ -558,6 +558,9 @@ would run it a second time.
              wait: ${{ github.event_name == 'workflow_dispatch' && '120' || '0' }}
    ```
 
+   A `pull_request` run takes this file from the pull request's merge commit, so a
+   pull request that edits it runs its own copy when it is labelled. The train refuses
+   a pull request from another repository, so a fork's label has nothing to start.
    `workflows:` takes the CI workflow's `name:`, `workflow:` its file name. One call
    takes seconds and holds no runner while the suite runs. `actions: write` includes
    the read permission needed to download failed job logs. `issues: write` allows

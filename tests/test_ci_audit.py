@@ -14,6 +14,7 @@ The fixture holds the `changes` and `Rust core` jobs of runs 44017263785, 440169
 
 import json
 import os
+import tomllib
 import unittest
 from unittest import mock
 
@@ -22,6 +23,10 @@ from tests.helpers import FakeGitHub, RepoCase, git
 with open(os.path.join(os.path.dirname(__file__), "fixtures", "ci_audit_runs.json")) as f:
     FIXTURE = json.load(f)
 RUNS = FIXTURE["runs"]
+HOSTED_CHANGES_JOBS = {
+    run_id: [dict(job, runner_group_name="GitHub Actions") for job in jobs if job["name"] == "changes"]
+    for run_id, jobs in FIXTURE["jobs"].items()
+}
 RUN_ENV = {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": FakeGitHub.REPO, "GITHUB_RUN_ID": "99"}
 
 HEADER = ("job        n  wait p50  wait p95  slot wait p50  setup p50  setup p95  run p50  run p95  work p50  "
@@ -210,15 +215,42 @@ class CiAudit(RepoCase):
         jobs = FIXTURE["jobs"].copy()
         jobs["44017263785"] = [dict(jobs["44017263785"][0], runner_group_name="GitHub Actions"),
                                jobs["44017263785"][1]]
-        github = FakeActions(jobs=jobs, check_counts={101: {201: 1, 202: 1}})
-        config = '[ci_budget]\nmin_runs = 2\n[ci_budget.jobs."ci.yml"]\nchanges = 7\n'
+        for setting in ("", "include_hosted = false\n"):
+            with self.subTest(setting=setting):
+                github = FakeActions(jobs=jobs, check_counts={101: {201: 1, 202: 1}})
+                config = f'[ci_budget]\nmin_runs = 2\n{setting}[ci_budget.jobs."ci.yml"]\nchanges = 7\n'
 
-        result = self.audit(config, github=github)
+                result = self.audit(config, github=github)
 
-        self.assertEqual(result.code, 0)
-        self.assertRegex(result.out, r"(?m)^changes +3 +2 +17 +0 +3 +3 +4 +5 +7 +7 +ok$")
-        self.assertIn("GitHub-hosted jobs excluded from budgets: 1", result.out.splitlines())
-        self.assertEqual(github.api_ids("annotations"), [])
+                self.assertEqual(result.code, 0, result.err)
+                self.assertRegex(result.out, r"(?m)^changes +3 +2 +17 +0 +3 +3 +4 +5 +7 +7 +ok$")
+                self.assertIn("GitHub-hosted jobs excluded from budgets: 1", result.out.splitlines())
+                self.assertEqual(github.api_ids("annotations"), [])
+
+    def test_a_github_hosted_job_over_its_budget_fails_when_hosted_jobs_are_included(self):
+        config = '[ci_budget]\nmin_runs = 4\ninclude_hosted = true\n[ci_budget.jobs."ci.yml"]\nchanges = 7\n'
+
+        result = self.audit(config, github=FakeActions(jobs=HOSTED_CHANGES_JOBS))
+
+        self.assertEqual(result.code, 1, result.err)
+        self.assertIn("GitHub-hosted jobs excluded from budgets: 0", result.out.splitlines())
+        self.assertIn("Failed:\n  changes: median 7.5 s, budget 7 s.", result.out)
+
+    def test_update_sets_a_budget_from_github_hosted_samples_when_included(self):
+        for setting, expected in (("false", {}), ("true", {"ci.yml": {"changes": 10}})):
+            with self.subTest(setting=setting):
+                config = f"[ci_budget]\nmin_runs = 4\ninclude_hosted = {setting}\n"
+
+                result = self.audit(config, "--update", github=FakeActions(jobs=HOSTED_CHANGES_JOBS))
+
+                self.assertEqual(result.code, 0, result.err)
+                self.assertEqual(tomllib.loads(self.config_text())["ci_budget"].get("jobs", {}), expected)
+
+    def test_include_hosted_refuses_a_non_boolean_value(self):
+        result = self.audit('[ci_budget]\ninclude_hosted = "true"\n')
+
+        self.assertEqual(result.code, 2)
+        self.assertIn("include_hosted must be true or false, got 'true'", result.err)
 
     def test_slot_waits_are_summed_and_reduce_run_time_and_updated_budgets(self):
         github = FakeActions(check_counts={101: {201: 1}, 103: {205: 0, 206: 2}}, annotations={

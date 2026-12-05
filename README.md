@@ -412,8 +412,9 @@ It reads the last `--runs` completed runs of the workflow in the repository gh r
 completed runs for that selection, the audit exits 2. It lists jobs and check runs
 once per workflow run and reads annotations once per counted job with
 annotations. These requests read up to 100 items each. Jobs in the `GitHub Actions`
-runner group are excluded from budgets. The audit measures four times for each
-remaining job that concluded success or failure.
+runner group are excluded from budgets by default. Set `include_hosted = true` under
+`[ci_budget]` to count them. The audit measures four times for each counted job that
+concluded success or failure.
 
 - **Wait** is the time in the runner queue, from job creation to start.
 - **Setup** includes steps whose names match the built-in setup patterns or a regex in
@@ -767,6 +768,7 @@ keys = ["ignore", "ignoreDependencies"]
 [ci_budget]               # optional: CI time budgets, see ci-audit above
 min_runs = 10             # a job with fewer runs in the audit is not judged
 setup_patterns = ["Run make bootstrap"]   # regexes added to the built-in setup steps
+include_hosted = false
 
 [ci_budget.jobs."ci.yml"] # one table per workflow file: "job name" = seconds; written by --update
 "lint-and-test (3.11)" = 472

@@ -93,7 +93,7 @@ def fetch(workflow: str, count: int, event: str | None,
     return runs_with_jobs, annotated
 
 
-def select_jobs(runs: list[tuple[dict, list[dict]]]) -> tuple[list[dict], int]:
+def select_jobs(runs: list[tuple[dict, list[dict]]], *, include_hosted: bool = False) -> tuple[list[dict], int]:
     counted, hosted = [], 0
     seen = set()
     for _, run_jobs in runs:
@@ -103,7 +103,7 @@ def select_jobs(runs: list[tuple[dict, list[dict]]]) -> tuple[list[dict], int]:
                     or not job.get("completed_at") or key in seen:
                 continue
             seen.add(key)
-            if job.get("runner_group_name") == "GitHub Actions":
+            if not include_hosted and job.get("runner_group_name") == "GitHub Actions":
                 hosted += 1
             else:
                 counted.append(job)
@@ -231,7 +231,7 @@ def run(workflow: str, count: int, event: str | None, update: bool, issue_title:
         runs, annotated = fetch(workflow, count, event, pool)
         if not runs:
             raise GateError(f"no completed runs of {workflow}" + (f" on {event}" if event else ""))
-        counted, hosted = select_jobs(runs)
+        counted, hosted = select_jobs(runs, include_hosted=cfg.include_hosted)
         wait_ids = sorted(annotated.intersection(job["id"] for job in counted))
         slot_waits = dict(zip(wait_ids, pool.map(host_slot_wait, wait_ids)))
     jobs = measure(counted, slot_waits, SETUP_PATTERNS + cfg.setup_patterns)

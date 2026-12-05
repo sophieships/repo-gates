@@ -368,6 +368,10 @@ after the size gates are adopted. `repo-gates ci-audit` (see the README) reads t
 recent runs of one workflow and fails when a job's median work time is over its budget
 or the workflow's p95 host slot wait is over its budget in `[ci_budget]`.
 
+GitHub-hosted jobs are excluded by default (`include_hosted = false`). Set
+`include_hosted = true` under `[ci_budget]` to count them in the audit and in the
+job budgets written by `--update`.
+
 1. Write the first budgets. With at least `min_runs` (10) runs of every job in the
    window, from the repository root:
 

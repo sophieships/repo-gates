@@ -409,6 +409,29 @@ class Guard(RepoCase):
         self.assertEqual(result.code, 1)
         self.assertIn("sophieships/repo-gates step changed in .github/workflows/ci.yml", result.out)
 
+    def test_adding_a_step_passes(self):
+        self.adopted()
+        step = f"      - uses: sophieships/repo-gates/public-text@{PIN_A}\n"
+        self.write(".github/workflows/ci.yml", workflow(PIN_A) + step)
+        self.write(".github/workflows/public-text.yml", "jobs:\n  text:\n    steps:\n" + step)
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 0, result.out)
+
+    def test_an_edited_step_beside_an_added_one_names_only_the_edited_workflow(self):
+        self.adopted()
+        self.write(".github/workflows/ci.yml", workflow(PIN_A) + "        if: false\n")
+        self.write(".github/workflows/public-text.yml",
+                   f"jobs:\n  text:\n    steps:\n      - uses: sophieships/repo-gates/public-text@{PIN_A}\n")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("sophieships/repo-gates step changed in .github/workflows/ci.yml\n", result.out)
+
     def test_an_outdented_comment_does_not_end_the_step(self):
         self.adopted()
         self.write(".github/workflows/ci.yml", workflow(PIN_A) + "\n  # outdented note\n"

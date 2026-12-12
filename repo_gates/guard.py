@@ -48,6 +48,7 @@ labels say.
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 from . import config as config_module
 from . import classes, file_size, github, gitio, metrics
@@ -303,11 +304,12 @@ def loosenings(old: Config, new: Config, merge_base: str, head: str,
     old_refs, new_refs = sorted({r for _, r, _ in old_steps}), sorted({r for _, r, _ in new_steps})
     if new_steps and new_refs != old_refs:
         found.append(f"{ACTION} workflow pin changed: {', '.join(old_refs) or 'none'} -> {', '.join(new_refs)}")
+    # A step that is only added adds a check, so only the old steps that are gone count.
+    gone = Counter((p, b) for p, _, b in old_steps) - Counter((p, b) for p, _, b in new_steps)
     if len(new_steps) < len(old_steps):
         found.append(f"{ACTION} steps in .github/workflows: {len(old_steps)} -> {len(new_steps)}")
-    elif old_steps and sorted((p, b) for p, _, b in new_steps) != sorted((p, b) for p, _, b in old_steps):
-        changed = sorted({p for p, _, b in new_steps} | {p for p, _, b in old_steps})
-        found.append(f"{ACTION} step changed in {', '.join(changed)}")
+    elif gone:
+        found.append(f"{ACTION} step changed in {', '.join(sorted({p for p, _ in gone}))}")
     return found + metrics.loosenings(old, new, merge_base, head) + ci_budget_loosenings(old, new)
 
 

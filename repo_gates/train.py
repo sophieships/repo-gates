@@ -192,6 +192,11 @@ def _settle(settings: common.Settings, default: str, branch: str, tip: str,
     if tip != branch[len(common.PREFIX):]:
         run = common.run_of(settings, branch, tip)
         if run is None:
+            # An old workflow may lack the input that selects a hosted runner.
+            if branch != common.PREFIX + common.branch_head(default):
+                print(f"Train {branch} had no run and {default} moved; its members stay queued.")
+                common.delete_branch(branch)
+                return True
             common.dispatch(settings, branch, tip)
             print(f"Train {branch} had no run; dispatched {settings.workflow} on it.")
             return False

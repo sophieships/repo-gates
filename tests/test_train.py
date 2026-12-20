@@ -574,6 +574,60 @@ class Train(RepoCase):
 
         self.assertEqual(self.forge.dispatches, [{"ref": train}, {"ref": train, "inputs[use_hosted]": "true"}])
 
+    def test_a_train_without_a_run_is_rebuilt_once_main_declares_the_hosted_input(self):
+        routing = ("--hosted-authors", "dependabot[bot]", "--hosted-input", "use_hosted")
+        workflow = ".github/workflows/ci.yml"
+        self.branch("main", {workflow: "on: workflow_dispatch\n"})
+        self.pull(3, {"three.txt": "3\n"}, author="dependabot[bot]")
+        self.pull(5, {"five.txt": "5\n"})
+        route = self.forge._route
+        outage = None
+
+        def routed(method, path, fields):
+            if outage == (method, path.partition("/train/")[0]):
+                raise ApiError("gh: temporary failure (HTTP 503)", 503)
+            if path == "actions/workflows/ci.yml/dispatches":
+                declared = "use_hosted" in self.forge.git("show", f"{fields['ref']}:{workflow}")
+                self.forge.declared_inputs = {"use_hosted"} if declared else set()
+            return route(method, path, fields)
+
+        dispatch = ("POST", "actions/workflows/ci.yml/dispatches")
+        with mock.patch.object(self.forge, "_route", routed):
+            outage = dispatch
+            self.assertNotEqual(self.cli("train", "--workflow", "ci.yml", github=self.forge).code, 0)
+            stale, = self.trains()
+            self.branch("main", {workflow: "on: {workflow_dispatch: {inputs: {use_hosted: {type: boolean}}}}\n"}, "main")
+            for outage in (("DELETE", "git/refs/heads"), ("POST", "git/refs"), dispatch):
+                result = self.cli("train", "--workflow", "ci.yml", *routing, github=self.forge)
+                self.assertNotEqual(result.code, 0)
+                self.assertIn("HTTP 503", result.err)
+            outage = None
+            self.advance(*routing)
+
+        train = f"train/{self.sha('main')}"
+        self.assertNotEqual(train, stale)
+        self.assertEqual(self.trains(), [train])
+        self.assertEqual(self.forge.dispatches, [{"ref": train, "inputs[use_hosted]": "true"}])
+        self.forge.finish("success")
+        self.advance(*routing)
+        self.assertEqual(self.merged(), [3, 5])
+        self.assertEqual(self.forge.comments, {})
+
+    def test_a_hosted_input_the_current_main_lacks_fails_each_call_after_one_dispatch(self):
+        self.pull(3, {"three.txt": "3\n"}, author="dependabot[bot]")
+        self.forge.declared_inputs = set()
+        train = f"train/{self.sha('main')}"
+
+        for calls in (1, 2):
+            result = self.cli("train", "--workflow", "ci.yml", "--hosted-authors", "dependabot[bot]",
+                              "--hosted-input", "use_hosted", github=self.forge)
+
+            self.assertNotEqual(result.code, 0)
+            self.assertIn('Unexpected inputs provided: ["use_hosted"]', result.err)
+            self.assertEqual(self.forge.dispatches, [{"ref": train, "inputs[use_hosted]": "true"}] * calls)
+            self.assertEqual(self.trains(), [train])
+            self.assertEqual(self.forge.pulls[3]["labels"], {"queue"})
+
     def test_a_dispatch_omits_inputs_unless_both_routing_options_are_set(self):
         self.pull(3, {"three.txt": "3\n"}, author="dependabot[bot]")
         for options in ((), ("--hosted-authors", "dependabot[bot]"), ("--hosted-input", "use_hosted")):

@@ -605,6 +605,7 @@ on it, so a call that died at any step is finished by the next one.
 | What the call finds | What it does |
 |---|---|
 | no train branch | Assembles a batch of up to `--max-batch` open, non-draft pull requests from the repository's own branches. They must carry either queue label and have passed `--check` on their head. When targeted runs are enabled, ready members with `queue-cleared` ride together first. Then a ready suspect rides with its ancestors, then priority stacks and pull requests ride ahead of ordinary ones. The train merges each head into the branch with the Merges API and dispatches `--workflow` on it (`workflow_dispatch`). |
+| the train has members and no run | Dispatches the workflow again if the default branch is still at the train's base. Otherwise it rebuilds the train on the new base so the workflow receives the current runner settings. |
 | the train's run is queued or in progress | Nothing. |
 | the run succeeded | Merges each member pull request with a merge commit, in the train's order, and removes both queue labels. Before merging a stacked member, the train changes its base to the default branch if GitHub has not already done so. Before each merge the default branch's tree must equal the train's tree before that member, and after it the train's tree with that member. The default branch's new head then gets a `merge train` commit status that links the run. |
 | the run failed, one member | Removes both queue labels and comments with the run's URL. |

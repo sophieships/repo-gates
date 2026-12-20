@@ -34,6 +34,11 @@ class Forge:
         self.statuses: dict[str, dict] = {}
         self.refused: dict[int, int] = {}  # pull request -> HTTP status of its merge call
         self.recomputing: dict[int, int] = {}  # pull request -> merge calls GitHub answers 405 first
+        self.conflicting_heads: set[str] = set()
+        self.refused_heads: dict[int, str] = {}  # pull request -> GitHub's 409 for merging its head into a branch
+        self.computing: dict[int, int] = {}  # pull request -> reads that answer mergeable: null first
+        self.labels_lag = False  # reads still show the labels a call removed
+        self.lagging_labels: dict[int, set[str]] = {}
         self.delete_merged_branches = False
         self.protected: set[str] = set()  # branches GitHub never deletes on merge
         self.refused_retarget: set[int] = set()  # pull requests whose base change GitHub refuses
@@ -85,6 +90,7 @@ class Forge:
         merged = subprocess.run(["git", "merge-tree", "--write-tree", base, head], cwd=self.repo,
                                 capture_output=True, text=True, check=False)
         if merged.returncode:
+            self.conflicting_heads.add(head)
             raise GateError("gh api  failed: gh: Merge conflict (HTTP 409)")
         self._clock += 1
         date = f"2026-11-17T00:00:{self._clock:02d}Z"
@@ -109,14 +115,24 @@ class Forge:
                 if child["base"] == pull["branch"] and not child["merged_head"]:
                     child["base"] = pull["base"]
 
+    def shown_labels(self, number: int) -> set[str]:
+        return self.pulls[number]["labels"] | self.lagging_labels.get(number, set())
+
+    def _mergeable(self, number: int, head: str) -> bool | None:
+        if self.computing.get(number):
+            self.computing[number] -= 1
+            return None
+        return head not in self.conflicting_heads
+
     def _pull(self, number: int) -> dict:
         pull = self.pulls[number]
+        head = self.head(number)
         return {"number": number, "draft": pull["draft"], "merged": pull["merged_head"] is not None,
-                "state": "closed" if pull["merged_head"] else "open",
+                "state": "closed" if pull["merged_head"] else "open", "mergeable": self._mergeable(number, head),
                 "user": {"login": pull["author"]}, "body": pull["body"],
                 "base": {"ref": pull["base"], "repo": {"full_name": "example/app"}},
-                "head": {"sha": self.head(number), "ref": pull["branch"], "repo": {"full_name": pull["repo"]}},
-                "labels": [{"name": n} for n in sorted(pull["labels"])]}
+                "head": {"sha": head, "ref": pull["branch"], "repo": {"full_name": pull["repo"]}},
+                "labels": [{"name": n} for n in sorted(self.shown_labels(number))]}
 
     def _commit(self, ref: str) -> dict:
         sha, *parents = self.git("rev-list", "--parents", "-n", "1", ref).split()
@@ -158,6 +174,9 @@ class Forge:
             self.git("update-ref", "-d", path.removeprefix("git/"))
             return None
         if (method, path) == ("POST", "merges"):
+            for number, message in self.refused_heads.items():
+                if fields["head"] == self.head(number):
+                    raise GateError(f"gh api  failed: gh: {message} (HTTP 409)")
             sha = self.merge(fields["base"], fields["head"], fields["commit_message"])
             return None if sha is None else {"sha": sha}
         if parts[0] == "statuses":
@@ -169,7 +188,7 @@ class Forge:
         if parts[0] == "commits":
             return self._commit(path.removeprefix("commits/"))
         if path == "issues":
-            numbers = [n for n, p in self.pulls.items() if fields["labels"] in p["labels"] and (self.listing_lags or not p["merged_head"])]
+            numbers = [n for n, p in self.pulls.items() if fields["labels"] in self.shown_labels(n) and (self.listing_lags or not p["merged_head"])]
             return [{"number": 1}, *({"number": n, "pull_request": {}} for n in numbers)]
         if parts[0] == "pulls" and method == "GET":
             return self._pull(int(parts[1]))
@@ -193,6 +212,8 @@ class Forge:
         if parts[0] == "issues" and parts[2] == "labels":
             labels = self.pulls[int(parts[1])]["labels"]
             labels.add(fields["labels[]"]) if method == "POST" else labels.remove(parts[3])
+            if method == "DELETE" and self.labels_lag:
+                self.lagging_labels.setdefault(int(parts[1]), set()).add(parts[3])
             return []
         if parts[0] == "issues" and parts[2] == "comments":
             if method == "GET":
@@ -1502,8 +1523,128 @@ class Train(RepoCase):
         self.assertIn("#3 conflicts with main (Merge conflict (HTTP 409)).", result.out)
         self.assertEqual(self.forge.pulls[5]["labels"], {"queue"})
         self.assertNotIn(5, self.forge.comments)
-        self.assertIn("#5 conflicts with #4 ahead of it (Merge conflict (HTTP 409)); it waits for the next train.",
+        self.assertIn("GitHub refused to merge #5 after #4 (Merge conflict (HTTP 409)); it waits for the next train.",
                       result.out)
+
+    def test_a_409_for_a_mergeable_pull_request_is_not_reported_as_a_conflict(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"})
+        self.forge.refused_heads[3] = "Merge refused"
+
+        result = self.advance()
+
+        self.assertEqual(self.forge.comments, {3: [
+            "The merge train removed this pull request from the queue: GitHub reports that it can merge into `main`, "
+            "but the train's token could not create the merge (GitHub answered: Merge refused (HTTP 409)).\n\n"
+            "Add the `queue` label again when that is resolved."]})
+        self.assertNotIn("conflict", result.out)
+        self.assertEqual(self.forge.pulls[3]["labels"], set())
+        self.assertEqual(self.files(self.trains()[0]), ["README", "five.txt"])
+
+    def test_a_409_waits_for_github_to_compute_whether_the_pull_request_conflicts(self):
+        self.pull(3, {"README": "three\n"})
+        self.branch("main", {"README": "main\n"})
+        self.forge.computing[3] = 3  # the queue's read, then two after the 409
+
+        self.advance()
+
+        self.assertEqual(self.forge.sleeps, 2)
+        body, = self.forge.comments[3]
+        self.assertIn("it conflicts with `main` (GitHub answered: Merge conflict (HTTP 409)).", body)
+
+    def test_a_409_github_never_explains_is_reported_as_undetermined(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"})
+        self.forge.refused_heads[3] = "Merge refused"
+        self.forge.computing[3] = 100
+
+        self.advance()
+
+        body, = self.forge.comments[3]
+        self.assertIn("GitHub refused to merge it into the train (GitHub answered: Merge refused (HTTP 409)) and did "
+                      "not report whether it conflicts with `main`.", body)
+        self.assertEqual(self.forge.pulls[3]["labels"], set())
+        self.assertEqual(self.files(self.trains()[0]), ["README", "five.txt"])
+
+    def test_a_409_behind_another_member_waits_even_when_the_pull_request_is_mergeable(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"})
+        self.forge.refused_heads[5] = "Merge refused"
+
+        result = self.advance()
+
+        self.assertIn("GitHub refused to merge #5 after #3 (Merge refused (HTTP 409)); it waits for the next train.",
+                      result.out)
+        self.assertEqual(self.forge.pulls[5]["labels"], {"queue"})
+        self.assertEqual(self.forge.comments, {})
+
+    def test_an_ejected_pull_request_whose_labels_still_show_is_passed_over_until_it_is_queued_again(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"})
+        self.forge.refused_heads[3] = "Merge refused"
+        self.forge.labels_lag = True
+
+        self.advance("--max-batch", "1")
+
+        self.assertEqual(len(self.forge.comments[3]), 1)
+        self.assertEqual(self.files(self.trains()[0]), ["README", "five.txt"])
+
+        self.forge.finish("success")
+        self.forge.labels_lag = False
+        self.forge.lagging_labels.clear()
+        self.forge.refused_heads.clear()
+        self.forge.pulls[3]["labels"].add("queue")
+        self.advance("--max-batch", "1")
+
+        self.assertEqual(self.merged(), [5])
+        self.assertEqual(self.files(self.trains()[0]), ["README", "five.txt", "three.txt"])
+        self.assertEqual(len(self.forge.comments[3]), 1)
+
+    def test_a_child_stays_queued_when_its_ejected_parents_labels_still_show(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.pull(5, {"five.txt": "5\n"}, parent=3)
+        self.pull(9, {"nine.txt": "9\n"})
+        self.forge.refused_heads[3] = "Merge refused"
+        self.forge.labels_lag = True
+
+        result = self.advance("--max-batch", "2")
+
+        self.assertIn("#5 waits: its base is pr-3", result.out)
+        self.assertEqual(self.forge.pulls[5]["labels"], {"queue"})
+        self.assertEqual({number: len(bodies) for number, bodies in self.forge.comments.items()}, {3: 1})
+        self.assertEqual(self.files(self.trains()[0]), ["README", "nine.txt"])
+
+    def test_a_pull_request_ejected_after_its_run_does_not_ride_again_while_its_labels_still_show(self):
+        for outcome in ("red run", "refused landing"):
+            with self.subTest(outcome=outcome), self.search_case() as case:
+                case.pull(3, {"three.txt": "3\n"})
+                case.pull(5, {"five.txt": "5\n"})
+                case.advance("--max-batch", "1")
+                case.forge.finish("failure" if outcome == "red run" else "success")
+                case.forge.refused[3] = 405
+                case.forge.labels_lag = True
+
+                case.advance("--max-batch", "1")
+
+                self.assertEqual(len(case.forge.comments[3]), 1)
+                self.assertEqual(case.files(case.trains()[0]), ["README", "five.txt"])
+                self.assertEqual(len(case.forge.runs), 2)
+
+    def test_a_pull_request_alone_on_two_red_trains_is_ejected_once(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.finish("failure")
+        self.branch("main", {"direct.txt": "direct\n"})
+        second = f"train/{self.sha('main')}"
+        self.forge.git("branch", second, "main")
+        self.forge.merge(second, self.sha("pr-3"), "Merge pull request #3 into the merge train")
+        self.forge._route("POST", "actions/workflows/ci.yml/dispatches", {"ref": second})
+        self.forge.finish("failure")
+
+        self.advance()
+
+        self.assertEqual(self.trains(), [])
+        self.assertEqual(len(self.forge.comments[3]), 1)
 
     def test_main_moving_during_the_run_rebuilds_the_train_on_the_new_main(self):
         self.pull(3, {"three.txt": "3\n"})

@@ -6,7 +6,7 @@ import functools
 import re
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import quote
 
 from .github import ApiError, api
@@ -24,7 +24,7 @@ MEMBER = re.compile(r"^Merge pull request #(\d+) into the merge train(?:\n\nStac
 CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)\b", re.IGNORECASE)
 RUN_POLLS = 12  # a dispatched run is listed within seconds; wait up to a minute for it
 RUN_POLL_SECONDS = 5
-MERGE_TRIES = 6  # GitHub answers 405 while it recomputes mergeability after the merge before
+MERGE_TRIES = 6  # while GitHub recomputes mergeability it answers a merge with 405 and a read with null
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,9 @@ class Settings:
     priority_label: str = DEFAULT_PRIORITY_LABEL
     targeted_input: str = ""
     stacked: bool = False  # a pull request based on another queued one's branch rides as its child
+    # Pull requests this call removed from the queue. GitHub can show their labels for a while after
+    # the removal, so they stay out until the next call, which starts with new settings.
+    ejected: set[int] = field(default_factory=set, init=False, compare=False)
 
     @property
     def queue_labels(self) -> tuple[str, str]:
@@ -94,6 +97,15 @@ def get_pull(number: int) -> dict:
     return api(f"pulls/{number}")
 
 
+def mergeable(number: int) -> bool | None:
+    """Whether GitHub can merge the pull request into its base; None when it has not computed that."""
+    for attempt in range(1, MERGE_TRIES + 1):
+        answer = get_pull(number)["mergeable"]
+        if answer is not None or attempt == MERGE_TRIES:
+            return answer
+        time.sleep(RUN_POLL_SECONDS)
+
+
 def labels(pull: dict) -> set[str]:
     return {label["name"] for label in pull["labels"]}
 
@@ -129,6 +141,10 @@ def unlabel(pull: dict, *names: str) -> None:
 
 
 def eject(pull: dict, settings: Settings, why: str, *, marker: str = "") -> None:
+    """Remove the pull request from the queue and say why, at most once per call of the train."""
+    if pull["number"] in settings.ejected:
+        return
+    settings.ejected.add(pull["number"])
     if settings.targeted_input:
         unlabel(pull, SUSPECT, CLEARED, *settings.queue_labels)
     else:
@@ -148,14 +164,14 @@ def passed(sha: str, check: str) -> bool:
 
 
 def queued(settings: Settings, default: str) -> dict[int, QueuedPull]:
-    """Each open pull request with either queue label, lowest number first, and why it is not
-    ready ('' when it is)."""
+    """Each open pull request with either queue label that this call has not ejected, lowest
+    number first, and why it is not ready ('' when it is)."""
     pull_numbers = set()
     for label in dict.fromkeys(settings.queue_labels):
         issues = api("issues", fields={"labels": label, "state": "open", "per_page": "100"})
         pull_numbers.update(issue["number"] for issue in issues if "pull_request" in issue)
     pulls, heads = {}, {}
-    for number in sorted(pull_numbers):
+    for number in sorted(pull_numbers - settings.ejected):
         pull = get_pull(number)
         if pull["state"] == "open" and not labels(pull).isdisjoint(settings.queue_labels):
             pulls[number] = pull

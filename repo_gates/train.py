@@ -18,7 +18,9 @@ step is finished by the next one:
   ancestors. Otherwise priority chains come first, with both groups in number order
   by their root, up to --max-batch. Create
   `train/<default branch sha>` and merge each head into it with the Merges API.
-  Dispatch the workflow on the branch (workflow_dispatch) and exit.
+  Dispatch the workflow on the branch (workflow_dispatch) and exit. A pull request
+  that this call removed from the queue stays out of the train even if GitHub still
+  shows its labels.
 - The branch exists and its run is queued or in progress: exit.
 - The run succeeded: merge each member pull request, in the train's order. Before each
   merge the default branch's tree must equal the train's tree before that member, and
@@ -45,6 +47,7 @@ tested (a later member was refused) dispatches the workflow on the default branc
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 
 from . import train_common as common, train_search as search
 from .github import ApiError, api
@@ -106,13 +109,23 @@ def _assemble(settings: common.Settings, default: str) -> bool:
         try:
             merge = common.merge_into_train(branch, pull["head"]["sha"], number, parent)
         except ApiError as exc:
-            answer = str(exc).splitlines()[0].partition("failed: ")[2].removeprefix("gh: ")
+            answer = str(exc).splitlines()[0].split("failed: ", 1)[-1].removeprefix("gh: ")
             if exc.status == 409 and aboard:
                 ahead = ", ".join(f"#{n}" for n in aboard)
-                print(f"#{number} conflicts with {ahead} ahead of it ({answer}); it waits for the next train.")
+                print(f"GitHub refused to merge #{number} after {ahead} ({answer}); it waits for the next train.")
             elif exc.status == 409:
-                print(f"#{number} conflicts with {default} ({answer}).")
-                common.eject(pull, settings, f"it conflicts with `{default}` (GitHub answered: {answer}).")
+                # GitHub also answers 409 when the token cannot create a merge that has no conflict.
+                mergeable = common.mergeable(number)
+                if mergeable is None:
+                    why = (f"GitHub refused to merge it into the train (GitHub answered: {answer}) and did not "
+                           f"report whether it conflicts with `{default}`.")
+                elif mergeable:
+                    why = (f"GitHub reports that it can merge into `{default}`, but the train's token could not "
+                           f"create the merge (GitHub answered: {answer}).")
+                else:
+                    print(f"#{number} conflicts with {default} ({answer}).")
+                    why = f"it conflicts with `{default}` (GitHub answered: {answer})."
+                common.eject(pull, settings, why)
             else:
                 common.eject(pull, settings, f"GitHub refused to merge it into the train: {exc}")
             continue
@@ -242,6 +255,7 @@ def _describe(settings: common.Settings, default: str, trains: dict[str, str],
 
 
 def run(settings: common.Settings, dry_run: bool) -> int:
+    settings = replace(settings)  # Each run starts with an empty set of ejections.
     default = common.default_branch()
     while True:
         trains, probe_refs = {}, {}

@@ -605,6 +605,7 @@ on it, so a call that died at any step is finished by the next one.
 | What the call finds | What it does |
 |---|---|
 | no train branch | Assembles a batch of up to `--max-batch` open, non-draft pull requests from the repository's own branches. They must carry either queue label and have passed `--check` on their head. When targeted runs are enabled, ready members with `queue-cleared` ride together first. Then a ready suspect rides with its ancestors, then priority stacks and pull requests ride ahead of ordinary ones. The train merges each head into the branch with the Merges API and dispatches `--workflow` on it (`workflow_dispatch`). |
+| the train has members and no run | Dispatches the workflow again if the default branch is still at the train's base. Otherwise it rebuilds the train on the new base so the workflow receives the current runner settings. |
 | the train's run is queued or in progress | Nothing. |
 | the run succeeded | Merges each member pull request with a merge commit, in the train's order, and removes both queue labels. Before merging a stacked member, the train changes its base to the default branch if GitHub has not already done so. Before each merge the default branch's tree must equal the train's tree before that member, and after it the train's tree with that member. The default branch's new head then gets a `merge train` commit status that links the run. |
 | the run failed, one member | Removes both queue labels and comments with the run's URL. |
@@ -630,10 +631,12 @@ more: a `train/` branch someone pushed by hand lands only pull requests that are
 queued and passed, and only while each merge gives the tree the branch claims.
 
 A skipped check is not a pass: a ruleset accepts a `--check` that was skipped (a
-draft's run), the train does not. A pull request that conflicts with the default
-branch is removed with a comment that quotes GitHub's answer; one that conflicts only
-with a member ahead of it waits for the next train, and the log quotes the answer. A merge GitHub refuses for another reason removes the pull
-request with GitHub's message.
+draft's run), the train does not. If GitHub returns HTTP 409 for the first member,
+the train checks whether GitHub reports a conflict with the default branch.
+The removal comment distinguishes a conflict, a merge the train's token could
+not create, and an unknown result. It includes GitHub's message. A 409 behind
+another member leaves the pull request queued for the next train. Each call
+removes a pull request at most once, even if GitHub still shows its queue labels.
 
 Merges made with the workflow's token start no `push` run, so the default branch does
 not rerun a tree that already passed. When a refused merge leaves the default branch

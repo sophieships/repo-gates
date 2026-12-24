@@ -87,9 +87,10 @@ def mode(rev: str, path: str) -> str | None:
 
 
 def blob_size(rev: str | None, path: str) -> int | None:
+    """Return the file's bytes at rev (None is the index), or None when path is not a file there."""
     spec = f":{path}" if rev is None else f"{rev}:{path}"
-    proc = subprocess.run(["git", "cat-file", "-s", spec], capture_output=True, text=True)
-    return int(proc.stdout) if proc.returncode == 0 else None
+    kind = subprocess.run(["git", "cat-file", "-t", spec], capture_output=True, text=True)
+    return int(text("cat-file", "-s", spec)) if kind.stdout.strip() == "blob" else None
 
 
 def list_files(rev: str) -> list[str]:

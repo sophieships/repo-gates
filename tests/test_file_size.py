@@ -78,6 +78,23 @@ class FileSize(RepoCase):
         self.assertEqual(result.code, 1)
         self.assertIn("src/rows.py: 60,000 bytes, 1 lines (new file)", result.out)
 
+    def test_a_file_replacing_a_directory_is_a_new_file(self):
+        # 100 names of 230 characters make the directory's own tree object larger than the file.
+        names = [f"app/{n:0230}.py" for n in range(100)]
+        with self.on_main():
+            for name in names:
+                self.write_bytes(name, 1)
+        for name in names:
+            self.remove(name)
+        os.rmdir("app")
+        self.write_bytes("app", 21_000)
+        self.commit()
+
+        result = self.cap()
+
+        self.assertEqual(result.code, 1)
+        self.assertIn("app: 21,000 bytes, 1 lines (new file)", result.out)
+
     def test_a_symlink_replaced_by_a_file_over_the_cap_is_held_to_the_symlinks_size(self):
         with self.on_main():
             os.makedirs(os.path.join(self.repo, "app"))

@@ -115,7 +115,11 @@ def _assemble(settings: common.Settings, default: str) -> bool:
                 print(f"GitHub refused to merge #{number} after {ahead} ({answer}); it waits for the next train.")
             elif exc.status == 409:
                 # GitHub also answers 409 when the token cannot create a merge that has no conflict.
-                mergeable = common.mergeable(number)
+                now = common.settled_pull(number)
+                if now["head"]["sha"] != pull["head"]["sha"]:
+                    print(f"#{number} changed while GitHub checked it; it waits for the next train.")
+                    continue
+                mergeable = now["mergeable"]
                 if mergeable is None:
                     why = (f"GitHub refused to merge it into the train (GitHub answered: {answer}) and did not "
                            f"report whether it conflicts with `{default}`.")
@@ -161,7 +165,8 @@ def _land(settings: common.Settings, default: str, members: list[common.Member],
     ahead = {}
     for member, pull in pulls:
         if not pull["merged"]:
-            if (pull["state"] != "open" or pull["head"]["sha"] != member.head
+            if (member.number in settings.ejected
+                    or pull["state"] != "open" or pull["head"]["sha"] != member.head
                     or common.labels(pull).isdisjoint(settings.queue_labels)):
                 common.unlabel(pull, common.CLEARED)
                 return stop(f"#{member.number} changed while the train ran.")
@@ -204,12 +209,16 @@ def _settle(settings: common.Settings, default: str, branch: str, tip: str,
     """Act on the train's run. Returns whether the train is finished and deleted."""
     if tip != branch[len(common.PREFIX):]:
         run = common.run_of(settings, branch, tip)
-        if run is None:
-            # An old workflow may lack the input that selects a hosted runner.
-            if branch != common.PREFIX + common.branch_head(default):
-                print(f"Train {branch} had no run and {default} moved; its members stay queued.")
+        if run is None and branch != common.PREFIX + common.branch_head(default):
+            # An old workflow may lack the input that selects a hosted runner, so rebuild the train.
+            # members() refuses a branch no train made, and a run can be listed late.
+            aboard = common.members(branch, tip)
+            run = common.run_of(settings, branch, tip)
+            if run is None:
+                print(f"Train {branch} had no run and {default} moved; {common.numbers(aboard)} stays queued.")
                 common.delete_branch(branch)
                 return True
+        if run is None:
             common.dispatch(settings, branch, tip)
             print(f"Train {branch} had no run; dispatched {settings.workflow} on it.")
             return False

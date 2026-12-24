@@ -97,12 +97,12 @@ def get_pull(number: int) -> dict:
     return api(f"pulls/{number}")
 
 
-def mergeable(number: int) -> bool | None:
-    """Whether GitHub can merge the pull request into its base; None when it has not computed that."""
+def settled_pull(number: int) -> dict:
+    """The pull request once GitHub has computed whether it can merge; `mergeable` stays None when it does not."""
     for attempt in range(1, MERGE_TRIES + 1):
-        answer = get_pull(number)["mergeable"]
-        if answer is not None or attempt == MERGE_TRIES:
-            return answer
+        pull = get_pull(number)
+        if pull["mergeable"] is not None or attempt == MERGE_TRIES:
+            return pull
         time.sleep(RUN_POLL_SECONDS)
 
 

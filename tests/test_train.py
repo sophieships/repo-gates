@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import unquote
 
+from repo_gates import train_common
 from repo_gates.github import ApiError
 from repo_gates.gitio import GateError
 from tests.helpers import RepoCase, git
@@ -633,6 +634,28 @@ class Train(RepoCase):
         self.advance(*routing)
         self.assertEqual(self.merged(), [3, 5])
         self.assertEqual(self.forge.comments, {})
+
+    def test_a_train_branch_nobody_assembled_is_never_deleted(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.branch("train/experiment", {"work.txt": "unmerged\n"})
+
+        result = self.cli("train", "--workflow", "ci.yml", github=self.forge)
+
+        self.assertNotEqual(result.code, 0)
+        self.assertIn("train/experiment is not experiment plus the train's merges", result.err)
+        self.assertEqual(self.trains(), ["train/experiment"])
+
+    def test_a_run_listed_late_keeps_its_train_when_main_moved(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.forge.unlisted_polls = train_common.RUN_POLLS + 1
+        self.advance()
+        train, = self.trains()
+        self.branch("main", {"other.txt": "moved\n"}, "main")
+
+        self.advance()
+
+        self.assertEqual(self.trains(), [train])
+        self.assertEqual(len(self.forge.dispatches), 1)
 
     def test_a_hosted_input_the_current_main_lacks_fails_each_call_after_one_dispatch(self):
         self.pull(3, {"three.txt": "3\n"}, author="dependabot[bot]")
@@ -1577,6 +1600,44 @@ class Train(RepoCase):
                       result.out)
         self.assertEqual(self.forge.pulls[5]["labels"], {"queue"})
         self.assertEqual(self.forge.comments, {})
+
+    def test_a_pull_request_fixed_while_github_checks_its_conflict_stays_queued(self):
+        self.pull(3, {"README": "three\n"})
+        self.branch("main", {"README": "main\n"})
+        self.forge.computing[3] = 1
+        read = self.forge._mergeable
+
+        def push_the_fix(number, head):
+            answer = read(number, head)
+            if answer is None:
+                self.branch("pr-3", {"three.txt": "3\n"}, "main")
+                self.forge.check(3, "success")
+            return answer
+
+        with mock.patch.object(self.forge, "_mergeable", push_the_fix):
+            result = self.advance()
+
+        self.assertIn("#3 changed while GitHub checked it; it waits for the next train.", result.out)
+        self.assertEqual(self.forge.comments, {})
+        self.assertEqual(self.files(self.trains()[0]), ["README", "three.txt"])
+
+    def test_a_second_train_does_not_merge_a_pull_request_the_first_one_ejected(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        train, = self.trains()
+        git(self.repo, "branch", "-m", train, "unlisted")
+        self.branch("main", {})  # another commit with the same tree
+        self.advance()
+        git(self.repo, "branch", "-m", "unlisted", train)
+        settled_first, settled_second = self.trains()
+        self.forge.finish("failure", branch=settled_first)
+        self.forge.finish("success", branch=settled_second)
+        self.forge.labels_lag = True
+
+        self.advance()
+
+        self.assertEqual(len(self.forge.comments[3]), 1)
+        self.assertEqual(self.merged(), [])
 
     def test_an_ejected_pull_request_whose_labels_still_show_is_passed_over_until_it_is_queued_again(self):
         self.pull(3, {"three.txt": "3\n"})

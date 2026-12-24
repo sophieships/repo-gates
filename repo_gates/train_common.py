@@ -39,9 +39,10 @@ class Settings:
     priority_label: str = DEFAULT_PRIORITY_LABEL
     targeted_input: str = ""
     stacked: bool = False  # a pull request based on another queued one's branch rides as its child
-    # Pull requests this call removed from the queue. GitHub can show their labels for a while after
-    # the removal, so they stay out until the next call, which starts with new settings.
-    ejected: set[int] = field(default_factory=set, init=False, compare=False)
+    # Pull requests this call removed from the queue, or that changed under it. GitHub can show the
+    # labels for a while after the removal, so they stay out until the next call, which starts with
+    # new settings.
+    passed_over: set[int] = field(default_factory=set, init=False, compare=False)
 
     @property
     def queue_labels(self) -> tuple[str, str]:
@@ -142,9 +143,9 @@ def unlabel(pull: dict, *names: str) -> None:
 
 def eject(pull: dict, settings: Settings, why: str, *, marker: str = "") -> None:
     """Remove the pull request from the queue and say why, at most once per call of the train."""
-    if pull["number"] in settings.ejected:
+    if pull["number"] in settings.passed_over:
         return
-    settings.ejected.add(pull["number"])
+    settings.passed_over.add(pull["number"])
     if settings.targeted_input:
         unlabel(pull, SUSPECT, CLEARED, *settings.queue_labels)
     else:
@@ -171,7 +172,7 @@ def queued(settings: Settings, default: str) -> dict[int, QueuedPull]:
         issues = api("issues", fields={"labels": label, "state": "open", "per_page": "100"})
         pull_numbers.update(issue["number"] for issue in issues if "pull_request" in issue)
     pulls, heads = {}, {}
-    for number in sorted(pull_numbers - settings.ejected):
+    for number in sorted(pull_numbers - settings.passed_over):
         pull = get_pull(number)
         if pull["state"] == "open" and not labels(pull).isdisjoint(settings.queue_labels):
             pulls[number] = pull

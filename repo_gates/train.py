@@ -117,7 +117,8 @@ def _assemble(settings: common.Settings, default: str) -> bool:
                 # GitHub also answers 409 when the token cannot create a merge that has no conflict.
                 now = common.settled_pull(number)
                 if now["head"]["sha"] != pull["head"]["sha"]:
-                    print(f"#{number} changed while GitHub checked it; it waits for the next train.")
+                    print(f"#{number} changed while GitHub checked it; it waits for the next call.")
+                    settings.passed_over.add(number)
                     continue
                 mergeable = now["mergeable"]
                 if mergeable is None:
@@ -165,8 +166,9 @@ def _land(settings: common.Settings, default: str, members: list[common.Member],
     ahead = {}
     for member, pull in pulls:
         if not pull["merged"]:
-            if (member.number in settings.ejected
-                    or pull["state"] != "open" or pull["head"]["sha"] != member.head
+            if member.number in settings.passed_over:
+                return stop(f"#{member.number} already left the queue or changed.")
+            if (pull["state"] != "open" or pull["head"]["sha"] != member.head
                     or common.labels(pull).isdisjoint(settings.queue_labels)):
                 common.unlabel(pull, common.CLEARED)
                 return stop(f"#{member.number} changed while the train ran.")
@@ -214,6 +216,8 @@ def _settle(settings: common.Settings, default: str, branch: str, tip: str,
             # members() refuses a branch no train made, and a run can be listed late.
             aboard = common.members(branch, tip)
             run = common.run_of(settings, branch, tip)
+            if common.branch_head(branch) != tip:
+                return True  # Something was pushed to it; look again.
             if run is None:
                 print(f"Train {branch} had no run and {default} moved; {common.numbers(aboard)} stays queued.")
                 common.delete_branch(branch)

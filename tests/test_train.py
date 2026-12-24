@@ -645,6 +645,25 @@ class Train(RepoCase):
         self.assertIn("train/experiment is not experiment plus the train's merges", result.err)
         self.assertEqual(self.trains(), ["train/experiment"])
 
+    def test_work_pushed_to_a_train_during_recovery_is_kept(self):
+        self.pull(3, {"three.txt": "3\n"})
+        self.advance()
+        self.forge.runs.clear()
+        train, = self.trains()
+        self.branch("main", {"other.txt": "moved\n"}, "main")
+        members = train_common.members
+
+        def push_after_the_check(branch, tip):
+            found = members(branch, tip)
+            self.branch(train, {"unmerged.txt": "work\n"}, train)
+            return found
+
+        with mock.patch.object(train_common, "members", push_after_the_check):
+            result = self.cli("train", "--workflow", "ci.yml", github=self.forge)
+
+        self.assertNotEqual(result.code, 0)
+        self.assertIn("unmerged.txt", self.files(train))
+
     def test_a_run_listed_late_keeps_its_train_when_main_moved(self):
         self.pull(3, {"three.txt": "3\n"})
         self.forge.unlisted_polls = train_common.RUN_POLLS + 1
@@ -1604,12 +1623,12 @@ class Train(RepoCase):
     def test_a_pull_request_fixed_while_github_checks_its_conflict_stays_queued(self):
         self.pull(3, {"README": "three\n"})
         self.branch("main", {"README": "main\n"})
-        self.forge.computing[3] = 1
+        self.forge.computing[3] = 2
         read = self.forge._mergeable
 
         def push_the_fix(number, head):
             answer = read(number, head)
-            if answer is None:
+            if answer is None and head in self.forge.conflicting_heads:
                 self.branch("pr-3", {"three.txt": "3\n"}, "main")
                 self.forge.check(3, "success")
             return answer
@@ -1617,8 +1636,9 @@ class Train(RepoCase):
         with mock.patch.object(self.forge, "_mergeable", push_the_fix):
             result = self.advance()
 
-        self.assertIn("#3 changed while GitHub checked it; it waits for the next train.", result.out)
+        self.assertIn("#3 changed while GitHub checked it; it waits for the next call.", result.out)
         self.assertEqual(self.forge.comments, {})
+        self.advance()
         self.assertEqual(self.files(self.trains()[0]), ["README", "three.txt"])
 
     def test_a_second_train_does_not_merge_a_pull_request_the_first_one_ejected(self):
